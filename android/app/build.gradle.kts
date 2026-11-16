@@ -2,7 +2,6 @@ plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
     id("com.google.gms.google-services")
-    id("org.jetbrains.kotlin.android")
     // END: FlutterFire Configuration
     id("dev.flutter.flutter-gradle-plugin")
 }

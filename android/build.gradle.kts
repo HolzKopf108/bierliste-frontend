@@ -1,4 +1,5 @@
-import com.android.build.gradle.BaseExtension
+import com.android.build.api.dsl.ApplicationExtension
+import com.android.build.api.dsl.LibraryExtension
 import org.gradle.api.JavaVersion
 import org.gradle.kotlin.dsl.configure
 
@@ -17,12 +18,12 @@ subprojects {
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 
     afterEvaluate {
-        extensions.findByType<BaseExtension>()?.ndkVersion = "30.0.15729638"
+        extensions.findByType<ApplicationExtension>()?.ndkVersion = "30.0.15729638"
+        extensions.findByType<LibraryExtension>()?.ndkVersion = "30.0.15729638"
     }
 
-    // Setze Java 17 Kompatibilität nur via compileOptions
     plugins.withId("com.android.application") {
-        extensions.configure<BaseExtension>("android") {
+        extensions.configure<ApplicationExtension>("android") {
             compileOptions {
                 sourceCompatibility = JavaVersion.VERSION_17
                 targetCompatibility = JavaVersion.VERSION_17
@@ -30,12 +31,16 @@ subprojects {
         }
     }
     plugins.withId("com.android.library") {
-        extensions.configure<BaseExtension>("android") {
+        extensions.configure<LibraryExtension>("android") {
             compileOptions {
                 sourceCompatibility = JavaVersion.VERSION_17
                 targetCompatibility = JavaVersion.VERSION_17
             }
         }
+    }
+
+    tasks.withType<JavaCompile>().configureEach {
+        options.compilerArgs.add("-Xlint:deprecation")
     }
 }
 

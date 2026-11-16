@@ -17,10 +17,14 @@ class UserNotificationApiService {
   String get _notificationUrl =>
       '${AppConfig.apiBaseUrl}${AppConfig.apiVersion}${AppConfig.user}/notifications/android';
 
-  Future<void> registerAndroidToken(String token) async {
+  Future<void> registerAndroidToken(
+    String token, {
+    bool installationId = false,
+  }) async {
     await _execute(
       method: 'PUT',
       token: token,
+      installationId: installationId,
       fallbackMessage:
           'Android-Benachrichtigungen konnten nicht aktiviert werden',
     );
@@ -39,12 +43,13 @@ class UserNotificationApiService {
     required String method,
     required String token,
     required String fallbackMessage,
+    bool installationId = false,
   }) async {
     try {
       final response = await HttpService.authorizedRequest(
         _notificationUrl,
         method,
-        body: {'token': token},
+        body: {'token': token, if (installationId) 'installationId': true},
         retryOnUnauthorized: false,
         triggerUnauthorizedCallback: false,
       );

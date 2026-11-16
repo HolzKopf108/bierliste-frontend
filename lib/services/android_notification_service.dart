@@ -154,6 +154,34 @@ void handleBackgroundNotificationResponse(NotificationResponse response) {
   unawaited(_persistPendingActionFromNotificationResponse(response));
 }
 
+@visibleForTesting
+Future<String> registerMessagingInstallation({
+  required Future<void> Function() register,
+  required Stream<String> registrations,
+  Duration timeout = const Duration(seconds: 20),
+}) async {
+  final result = Completer<String>();
+  final subscription = registrations.listen(
+    (id) {
+      if (id.trim().isNotEmpty && !result.isCompleted) {
+        result.complete(id.trim());
+      }
+    },
+    onError: (Object error, StackTrace stack) {
+      if (!result.isCompleted) result.completeError(error, stack);
+    },
+  );
+  try {
+    await Future.wait<void>([
+      result.future.then<void>((_) {}),
+      Future<void>.sync(register),
+    ], eagerError: true).timeout(timeout);
+    return await result.future;
+  } finally {
+    await subscription.cancel();
+  }
+}
+
 class AndroidNotificationService {
   AndroidNotificationService._();
 
@@ -174,6 +202,8 @@ class AndroidNotificationService {
   bool _initialized = false;
   bool _firebaseReady = false;
   bool _firebaseInitializationAttempted = false;
+  String? _currentInstallationId;
+  Future<String?>? _registrationInFlight;
 
   Stream<int> get incomingGroupNotifications =>
       _incomingGroupNotificationController.stream;
@@ -232,10 +262,6 @@ class AndroidNotificationService {
 
     final currentToken = await _getCurrentFcmToken();
     if (currentToken == null) {
-      final removed = await _tryUnregisterToken(storedToken);
-      if (removed) {
-        await _clearStoredRegisteredToken(prefs);
-      }
       return;
     }
 
@@ -248,7 +274,10 @@ class AndroidNotificationService {
     }
 
     try {
-      await _userNotificationApiService.registerAndroidToken(currentToken);
+      await _userNotificationApiService.registerAndroidToken(
+        currentToken,
+        installationId: true,
+      );
       await prefs.setString(_registeredAndroidPushTokenPrefsKey, currentToken);
     } catch (e) {
       debugPrint('AndroidNotificationService registerAndroidToken Fehler: $e');
@@ -364,8 +393,10 @@ class AndroidNotificationService {
     }
     _firebaseReady = true;
 
-    _tokenRefreshSubscription ??= FirebaseMessaging.instance.onTokenRefresh
+    _tokenRefreshSubscription ??= FirebaseMessaging.instance.onRegistered
         .listen((token) {
+          _currentInstallationId = token.trim();
+          if (_registrationInFlight != null) return;
           unawaited(_handleTokenRefresh(token));
         });
     _onMessageSubscription ??= FirebaseMessaging.onMessage.listen((message) {
@@ -435,16 +466,25 @@ class AndroidNotificationService {
     return enabled;
   }
 
-  Future<String?> _getCurrentFcmToken() async {
+  Future<String?> _getCurrentFcmToken() {
+    if (_currentInstallationId?.isNotEmpty == true) {
+      return Future.value(_currentInstallationId);
+    }
+    return _registrationInFlight ??= _registerInstallation().whenComplete(() {
+      _registrationInFlight = null;
+    });
+  }
+
+  Future<String?> _registerInstallation() async {
     try {
-      final token = await FirebaseMessaging.instance.getToken();
-      final normalizedToken = token?.trim();
-      if (normalizedToken == null || normalizedToken.isEmpty) {
-        return null;
-      }
-      return normalizedToken;
+      final installationId = await registerMessagingInstallation(
+        register: FirebaseMessaging.instance.register,
+        registrations: FirebaseMessaging.instance.onRegistered,
+      );
+      _currentInstallationId = installationId;
+      return installationId;
     } catch (e) {
-      debugPrint('AndroidNotificationService getToken Fehler: $e');
+      debugPrint('AndroidNotificationService register Fehler: $e');
       return null;
     }
   }

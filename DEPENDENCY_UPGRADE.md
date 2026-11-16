@@ -4,7 +4,7 @@
 
 - Flutter 3.50.0 stable / Dart 3.14.0; SDK requirements declared in pubspec.yaml.
 - Java 27; Android Gradle Plugin 9.5.1; Gradle 9.9.1.
-- Kotlin 2.4.21; Google Services plugin 4.6.0; desugar_jdk_libs 2.1.5.
+- Kotlin is provided by AGP's built-in support; Google Services plugin 4.6.0; desugar_jdk_libs 2.1.5.
 - Android compile/target SDK 37; NDK 30.0.15729638 shared across Android modules.
 - Android Java/Kotlin bytecode targets 17 while the Gradle runtime uses Java 27.
 - iOS deployment target 15; macOS deployment target 12, matching updated native plugins.
@@ -21,11 +21,18 @@
   Code generation is restricted to the two Hive models in build.yaml and was verified.
 - Some transitive dependencies are pinned by Flutter or other packages. No dependency_overrides
   are used to bypass compatibility checks.
-- Firebase Messaging's token API is retained for the existing backend's HTTP v1 token contract.
-  The newer installation-registration API requires coordinated push delivery changes.
-- Android currently retains the external Kotlin plugin with Flutter's legacy DSL compatibility
-  flags because this remains supported by the current plugin ecosystem. Flutter emits a
-  future-migration warning for built-in Kotlin; the compiler itself is updated to 2.4.21.
+- Android enables built-in Kotlin and the new AGP DSL. The external Kotlin plugin and legacy
+  BaseExtension configuration are removed. Java/Kotlin bytecode remains targeted at Java 17.
+- Firebase Messaging uses register/onRegistered with installation IDs (FID), not getToken.
+  Deploy the updated backend BEFORE distributing this APK. The registration endpoint now
+  accepts {"token":"<FID>","installationId":true}; omitted/false still means a legacy token.
+  The backend sends FIDs using message.fid and old clients using message.token.
+  Existing rows receive installation_id=false via the JPA column default. No schema.sql
+  migration or deletion of existing push registrations is needed with Hibernate schema update.
+- The latest installed firebase_messaging 17.1.0 still compiles deprecated compatibility
+  code internally: BaseBundle.get, FirebaseMessaging.deleteToken/getToken and onNewToken.
+  These four upstream Java warnings are visible with -Xlint:deprecation; app code no longer
+  calls these APIs. The shared Pub cache is not patched and warnings are not suppressed.
 
 ## Existing installations
 
@@ -39,10 +46,13 @@ Test upgrades on a device with existing data, including offline actions, before 
 
 ## Verification
 
-Run flutter analyze, flutter test, and flutter build apk --debug with the new SDK.
-Verified: all 55 tests and the production Web build pass. Analysis has no errors/warnings;
-two Firebase deprecation infos remain because the backend still uses registration tokens.
-The Android debug APK build and Hive adapter generation also pass.
+Run flutter analyze, flutter test, and flutter build apk --release with the new SDK.
+The migration verifies installation registration success, native failure, stream failure,
+timeout/listener cleanup, backend persistence, legacy compatibility and both FCM target fields.
+Verified: Flutter analysis reports no issues, all 84 frontend tests pass, and the release
+APK builds successfully with built-in Kotlin and the new DSL enabled.
+Release signing still uses the existing debug key; configure a production signing key before
+publishing. Push delivery must also be checked on a physical device against the updated backend.
 iOS builds require macOS/Xcode; real Google login, push delivery, and storage upgrade behavior
 need device tests and are not established by widget/unit tests alone.
 Windows desktop compilation is not verified: flutter doctor reports missing Visual Studio

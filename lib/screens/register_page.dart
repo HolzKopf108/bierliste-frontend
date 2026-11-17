@@ -1,3 +1,4 @@
+import 'package:bierliste/models/user.dart';
 import 'package:bierliste/services/auth_api_service.dart';
 import 'package:bierliste/utils/navigation_helper.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,7 +16,7 @@ class _RegisterPageState extends State<RegisterPage> {
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
-  final _apiService = AuthApiService(); 
+  final _apiService = AuthApiService();
 
   bool _isLoading = false;
   bool _passwordVisible = false;
@@ -36,7 +37,11 @@ class _RegisterPageState extends State<RegisterPage> {
 
     if (!mounted) return;
     if (error == null) {
-      safePushReplacementNamed(context, '/verify', arguments: _emailController.text.trim());
+      safePushReplacementNamed(
+        context,
+        '/verify',
+        arguments: _emailController.text.trim(),
+      );
     } else {
       showDialog(
         context: context,
@@ -53,7 +58,6 @@ class _RegisterPageState extends State<RegisterPage> {
       );
     }
   }
-
 
   @override
   Widget build(BuildContext context) {
@@ -80,7 +84,9 @@ class _RegisterPageState extends State<RegisterPage> {
                       border: OutlineInputBorder(),
                     ),
                     validator: (value) {
-                      if (value == null || value.isEmpty || !value.contains('@')) {
+                      if (value == null ||
+                          value.isEmpty ||
+                          !value.contains('@')) {
                         return 'Bitte gültige Email eingeben';
                       }
                       return null;
@@ -89,16 +95,12 @@ class _RegisterPageState extends State<RegisterPage> {
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _usernameController,
+                    maxLength: User.maxUsernameLength,
                     decoration: const InputDecoration(
                       labelText: 'Benutzername',
                       border: OutlineInputBorder(),
                     ),
-                    validator: (value) {
-                      if (value == null || value.length < 3) {
-                        return 'Benutzername zu kurz';
-                      }
-                      return null;
-                    },
+                    validator: User.validateUsername,
                   ),
                   const SizedBox(height: 16),
                   TextFormField(
@@ -109,7 +111,9 @@ class _RegisterPageState extends State<RegisterPage> {
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
                         icon: Icon(
-                          _passwordVisible ? Icons.visibility : Icons.visibility_off,
+                          _passwordVisible
+                              ? Icons.visibility
+                              : Icons.visibility_off,
                         ),
                         onPressed: () {
                           setState(() => _passwordVisible = !_passwordVisible);
@@ -132,10 +136,14 @@ class _RegisterPageState extends State<RegisterPage> {
                       border: OutlineInputBorder(),
                       suffixIcon: IconButton(
                         icon: Icon(
-                          _passwordVisible2 ? Icons.visibility : Icons.visibility_off,
+                          _passwordVisible2
+                              ? Icons.visibility
+                              : Icons.visibility_off,
                         ),
                         onPressed: () {
-                          setState(() => _passwordVisible2 = !_passwordVisible2);
+                          setState(
+                            () => _passwordVisible2 = !_passwordVisible2,
+                          );
                         },
                       ),
                     ),
@@ -153,7 +161,9 @@ class _RegisterPageState extends State<RegisterPage> {
                           width: double.infinity,
                           child: ElevatedButton(
                             onPressed: _register,
-                            style: ElevatedButton.styleFrom(padding: const EdgeInsets.all(16)),
+                            style: ElevatedButton.styleFrom(
+                              padding: const EdgeInsets.all(16),
+                            ),
                             child: const Text('Registrieren'),
                           ),
                         ),

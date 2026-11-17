@@ -1,3 +1,4 @@
+import 'package:bierliste/models/user.dart';
 import 'package:bierliste/providers/auth_provider.dart';
 import 'package:bierliste/providers/user_provider.dart';
 import 'package:bierliste/services/token_service.dart';
@@ -288,16 +289,12 @@ class _SettingsProfilPageState extends State<SettingsProfilPage> {
 
             TextFormField(
               controller: _usernameController,
+              maxLength: User.maxUsernameLength,
               decoration: const InputDecoration(
                 labelText: 'Benutzername',
                 border: OutlineInputBorder(),
               ),
-              validator: (value) {
-                if (value == null || value.length < 3) {
-                  return 'Benutzername zu kurz';
-                }
-                return null;
-              },
+              validator: User.validateUsername,
             ),
 
             const SizedBox(height: 40),
@@ -395,9 +392,8 @@ class _SettingsProfilPageState extends State<SettingsProfilPage> {
 
             Container(
               decoration: BoxDecoration(
-                color: Theme.of(
-                  context,
-                ).colorScheme.error.withValues(alpha: 0.1),
+                color: Theme.of(context).colorScheme.error
+                    .withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: Colors.red),
               ),

@@ -715,8 +715,7 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
         _wartCount() <= 1) {
       await _showInfoDialog(
         title: 'Letzter Bierlistenwart',
-        message:
-            'Du musst erst jemand anderen zum Bierlistenwart ernennen, bevor du dich selbst herabstufen kannst.',
+        message: 'Du musst erst jemand anderen zum Bierlistenwart ernennen, bevor du dich selbst herabstufen kannst.',
       );
       return;
     }
@@ -1473,9 +1472,8 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
       return null;
     }
 
-    final sentAtText = DateFormat(
-      'dd.MM. HH:mm',
-    ).format(lastNotificationSentAt.toLocal());
+    final sentAtText = DateFormat('dd.MM. HH:mm')
+        .format(lastNotificationSentAt.toLocal());
     if (member.hasPendingNotification) {
       return 'Erinnerung vom $sentAtText noch offen';
     }
@@ -1493,9 +1491,8 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
       return null;
     }
 
-    final sentAtText = DateFormat(
-      'dd.MM. HH:mm',
-    ).format(lastNotificationSentAt.toLocal());
+    final sentAtText = DateFormat('dd.MM. HH:mm')
+        .format(lastNotificationSentAt.toLocal());
     if (member.hasPendingNotification) {
       return '$sentAtText · offen';
     }
@@ -1549,85 +1546,27 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
     GroupMember member, {
     required bool isOwnMember,
   }) {
-    final textKey = Key('memberUsername_${member.userId}');
-    final style = _memberNameTextStyle(isOwnMember: isOwnMember);
-    if (!isOwnMember) {
-      return _buildAdaptiveSingleLineText(
-        member.username,
-        textKey: textKey,
-        style: style,
-        minFontSize: 13.5,
-      );
-    }
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        const horizontalPadding = 8.0;
-        const verticalPadding = 3.0;
-        final maxTextWidth = constraints.hasBoundedWidth
-            ? (constraints.maxWidth - (horizontalPadding * 2)).clamp(
-                0.0,
-                constraints.maxWidth,
-              )
-            : double.infinity;
-
-        final textScaler = MediaQuery.textScalerOf(context);
-        final baseFontSize = style.fontSize ?? 16;
-        var resolvedFontSize = baseFontSize;
-        while (resolvedFontSize > 13.5 &&
-            _doesSingleLineTextExceedWidth(
-              member.username,
-              style.copyWith(fontSize: resolvedFontSize),
-              maxTextWidth,
-              textScaler,
-            )) {
-          resolvedFontSize -= 0.5;
-        }
-
-        final resolvedStyle = style.copyWith(fontSize: resolvedFontSize);
-        final textPainter = TextPainter(
-          text: TextSpan(text: member.username, style: resolvedStyle),
-          textDirection: ui.TextDirection.ltr,
-          maxLines: 1,
-          textScaler: textScaler,
-        )..layout(maxWidth: maxTextWidth);
-        final stillExceeds =
-            textPainter.didExceedMaxLines || textPainter.width > maxTextWidth;
-        final highlightWidth = constraints.hasBoundedWidth
-            ? (stillExceeds
-                      ? constraints.maxWidth
-                      : textPainter.width + (horizontalPadding * 2))
-                  .clamp(0.0, constraints.maxWidth)
-            : textPainter.width + (horizontalPadding * 2);
-
-        return SizedBox(
-          width: highlightWidth,
-          child: Container(
-            key: Key('memberOwnUsernameHighlight_${member.userId}'),
-            padding: const EdgeInsets.symmetric(
-              horizontal: horizontalPadding,
-              vertical: verticalPadding,
-            ),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
-              ),
-            ),
-            child: Text(
-              member.username,
-              key: textKey,
-              maxLines: 1,
-              softWrap: false,
-              overflow: stillExceeds
-                  ? TextOverflow.ellipsis
-                  : TextOverflow.clip,
-              style: resolvedStyle,
-            ),
+    final name = Text(
+      member.username,
+      key: Key('memberUsername_${member.userId}'),
+      softWrap: true,
+      style: _memberNameTextStyle(isOwnMember: isOwnMember),
+    );
+    if (!isOwnMember) return name;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        key: Key('memberOwnUsernameHighlight_${member.userId}'),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
           ),
-        );
-      },
+        ),
+        child: name,
+      ),
     );
   }
 

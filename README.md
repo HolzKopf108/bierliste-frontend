@@ -1,6 +1,9 @@
 # bierliste-frontend
 
 ## Offline-Sync (aktueller Stand)
+Benutzernamen sind auf maximal 25 Zeichen begrenzt. Registrierung und Profil zeigen
+das Limit an; die Mitgliederliste stellt Namen bei Bedarf mehrzeilig statt abgekuerzt dar.
+
 Die Frontend-Unterissues #73 bis #81 zu Backend-Epic #12 sind umgesetzt. Eigene
 Striche werden pro Benutzer und Gruppe dauerhaft als Events gespeichert und ueber
 die idempotente Batch-API synchronisiert. Status und Sync-Probleme sind im UI sichtbar.

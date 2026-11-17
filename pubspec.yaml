@@ -42,7 +42,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - .env
+    - config.env
     - assets/
 
 flutter_icons:

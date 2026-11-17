@@ -36,6 +36,18 @@
 
 ## Existing installations
 
+### Android environment assets
+
+Flutter 3.50.0 can omit dotfiles from Android APK assets even when Flutter's intermediate
+asset directory contains them. The application now bundles `config.env` instead of `.env`,
+following the [documented workaround](https://github.com/java-james/flutter_dotenv#android-flutter-3500).
+Copy an existing frontend `.env` to `config.env`, or use `config.env.example` for a new checkout.
+The backend's `.env` is unrelated and must not be copied into the app. These assets are public
+client configuration, not a place for secrets. CI creates an empty `config.env` for tests.
+An absent or empty runtime environment asset no longer aborts app startup; Google Sign-In
+still needs its appropriate client configuration. Fully restart/reinstall the rebuilt app
+after changing asset names; hot reload does not update the installed Android asset package.
+
 Secure Storage 11 removed legacy Android ciphers used before version 10.
 Users updating directly from this app's previous Secure Storage 9 version may need to sign in again.
 Preserving their existing login requires a separately distributed version 10 bridge release

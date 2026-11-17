@@ -23,6 +23,6 @@ jobs:
         run: |
           cp .github/fixtures/app_config.dart lib/config/app_config.dart
           cp .github/fixtures/firebase_options.dart lib/firebase_options.dart
-          touch .env
+          touch config.env
       - run: flutter pub get
       - run: flutter test

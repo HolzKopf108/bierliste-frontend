@@ -43,7 +43,7 @@ Die App ist als klassisches Mobile-Frontend aufgebaut (Material 3, Provider + Ch
 | Bereich | Status | Evidenz (Dateien/Klassen) |
 | --- | --- | --- |
 | Auth (Register/Login/Verify/Reset) | Implementiert | `lib/screens/login_page.dart`, `lib/services/auth_api_service.dart` |
-| Google Sign-In | Implementiert (UI + API Call) | `lib/screens/login_page.dart`, `.env` |
+| Google Sign-In | Implementiert (UI + API Call) | `lib/screens/login_page.dart`, `config.env` |
 | Token Storage + Refresh | Implementiert | `lib/services/token_service.dart`, `lib/services/http_service.dart` |
 | User-Profil (Username/Passwort) | Implementiert | `lib/screens/settings_profil_page.dart`, `lib/services/user_service.dart` |
 | User-Settings (Theme/Auto-Sync) | Implementiert | `lib/providers/theme_provider.dart`, `lib/services/user_settings_service.dart` |
@@ -82,8 +82,8 @@ Die App ist als klassisches Mobile-Frontend aufgebaut (Material 3, Provider + Ch
 - **Unterstützte Plattformen (im Repo angelegt)**: Android, iOS, Web, Windows, macOS, Linux
 - **Flavors/Build-Varianten**: keine konfiguriert
 - **Environment/Secrets**
-  - `.env` wird geladen (`flutter_dotenv`), Variable: `GOOGLE_WEB_CLIENT_ID`
-  - `.env.example` vorhanden als Vorlage
+  - `config.env` wird geladen (`flutter_dotenv`), Variable: `GOOGLE_WEB_CLIENT_ID`
+  - `config.env.example` vorhanden als Vorlage
   - `lib/config/app_config.dart` enthält statische API-Endpoints (Base-URL im Repo gesetzt, hier nicht ausgeschrieben)
 
 ## Backend-Integration
@@ -146,7 +146,7 @@ flutter pub get
 
 **Environment**
 ```bash
-cp .env.example .env
+cp config.env.example config.env
 # GOOGLE_WEB_CLIENT_ID setzen (für Google Sign-In)
 ```
 

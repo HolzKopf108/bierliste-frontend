@@ -49,6 +49,7 @@ instructions.txt
 lib/config/app_config.dart
 
 .env
+config.env
 
 openapi.json
 firebase.json

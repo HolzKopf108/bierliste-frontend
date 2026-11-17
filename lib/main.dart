@@ -13,13 +13,17 @@ import 'services/connectivity_service.dart';
 import 'services/invite_link_service.dart';
 import 'services/android_notification_service.dart';
 import 'app.dart';
+
 import 'package:bierliste/models/user_settings.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
+Future<void> loadEnvironment() =>
+    dotenv.load(fileName: 'config.env', isOptional: true);
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await dotenv.load();
+  await loadEnvironment();
   await Hive.initFlutter();
   Hive.registerAdapter(UserSettingsAdapter());
   Hive.registerAdapter(UserAdapter());

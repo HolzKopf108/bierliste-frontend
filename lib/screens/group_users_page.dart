@@ -311,7 +311,9 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
       return theme.colorScheme.error;
     }
     if (strichCount < 0) {
-      return const Color(0xFF2E7D32);
+      return theme.brightness == Brightness.dark
+          ? Colors.green.shade300
+          : const Color(0xFF2E7D32);
     }
     return theme.colorScheme.onSurface;
   }
@@ -1436,34 +1438,79 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
   }
 
   String? _memberAmountText(GroupMember member) {
-    final outstandingAmount = member.outstandingAmount;
-    if (outstandingAmount != null) {
-      return '${_formatMoney(outstandingAmount.abs())} €';
-    }
+    final count = member.strichCount;
+    final amount = _memberBalanceMagnitude(member);
+    if (amount == null) return null;
+    final formatted = _formatMoney(amount);
+    final sign = formatted == '0,00'
+        ? ''
+        : count < 0
+        ? '+'
+        : '-';
+    return '$sign$formatted €';
+  }
 
-    if (_pricePerStrich <= 0) {
-      return null;
-    }
-
-    return '${_formatMoney(member.strichCount.abs() * _pricePerStrich)} €';
+  Widget _buildMemberBalance(ThemeData theme, GroupMember member) {
+    final amount = _memberAmountText(member);
+    final count = member.strichCount.abs();
+    final countText = '$count ${_strichLabel(count)}';
+    final label = _saldoStatusLabel(member.strichCount);
+    final sign = member.strichCount < 0
+        ? '+'
+        : member.strichCount > 0
+        ? '-'
+        : '';
+    return Tooltip(
+      message: '$label: $countText',
+      child: Semantics(
+        label:
+            '$label: ${amount ?? countText}${amount == null ? '' : ', $countText'}',
+        excludeSemantics: true,
+        child: Column(
+          key: Key('memberBalance_${member.userId}'),
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              amount ?? '$sign$countText',
+              key: Key('memberBalanceAmount_${member.userId}'),
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: _saldoColor(theme, member.strichCount),
+              ),
+            ),
+            if (amount != null) const SizedBox(height: 3),
+            if (amount != null)
+              Text(
+                '$sign$countText',
+                key: Key('memberBalanceCount_${member.userId}'),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   String _initialNotificationMessage(GroupMember member) {
-    final memberAmountText = _formatMoney(_memberOutstandingAmount(member));
-    return 'Bring heute $memberAmountText€ mit';
+    if (member.strichCount <= 0) return 'Bitte schau in deine Bierliste.';
+    final amount = _memberBalanceMagnitude(member);
+    if (amount == null) {
+      final count = member.strichCount;
+      return 'Du hast noch $count ${_strichLabel(count)} offen.';
+    }
+    return 'Bring heute ${_formatMoney(amount)}€ mit';
   }
 
-  double _memberOutstandingAmount(GroupMember member) {
-    final outstandingAmount = member.outstandingAmount;
-    if (outstandingAmount != null) {
-      return outstandingAmount.abs();
-    }
-
-    if (_pricePerStrich > 0) {
-      return member.strichCount.abs() * _pricePerStrich;
-    }
-
-    return 0;
+  double? _memberBalanceMagnitude(GroupMember member) {
+    final count = member.strichCount;
+    if (count == 0) return 0;
+    if (_groupSettings != null) return count.abs() * _pricePerStrich;
+    return count > 0 ? member.outstandingAmount?.abs() : null;
   }
 
   String? _notificationStatusText(GroupMember member) {
@@ -1504,40 +1551,100 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
     return null;
   }
 
-  TextStyle _memberNameTextStyle({required bool isOwnMember}) {
-    const baseStyle = TextStyle(fontSize: 16, fontWeight: FontWeight.bold);
-    if (!isOwnMember) {
-      return baseStyle;
-    }
-
-    return baseStyle.copyWith(fontWeight: FontWeight.w800);
-  }
+  TextStyle _memberNameTextStyle({required bool isOwnMember}) =>
+      const TextStyle(fontSize: 16, fontWeight: FontWeight.bold);
 
   Widget _buildMemberIcon(
     ThemeData theme, {
     required bool isOwnMember,
     required int userId,
-  }) {
-    final icon = Icon(
-      Icons.person,
-      size: 20,
-      color: theme.colorScheme.onSurface,
-    );
-    if (!isOwnMember) {
-      return icon;
-    }
-
-    return Container(
-      key: Key('memberOwnIconHighlight_$userId'),
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: theme.colorScheme.onSurface.withValues(alpha: 0.18),
+    required bool isWart,
+  }) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      SizedBox(
+        width: 28,
+        height: 28,
+        child: Stack(
+          children: [
+            Center(
+              child: Icon(
+                Icons.person,
+                size: 22,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+            if (isWart)
+              Positioned(
+                right: 0,
+                bottom: 0,
+                child: Tooltip(
+                  message: 'Bierlistenwart',
+                  child: Container(
+                    key: Key('memberRoleBadge_$userId'),
+                    padding: const EdgeInsets.all(1),
+                    decoration: BoxDecoration(
+                      color: theme.cardColor,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.verified_user,
+                      size: 12,
+                      color: theme.brightness == Brightness.dark
+                          ? Colors.green.shade300
+                          : const Color(0xFF2E7D32),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
-      child: icon,
+      if (isOwnMember) ...[
+        const SizedBox(height: 3),
+        Text(
+          'Du',
+          key: Key('memberOwnLabel_$userId'),
+          style: TextStyle(
+            fontSize: 11,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    ],
+  );
+
+  Widget _buildMemberSummary(
+    ThemeData theme,
+    GroupMember member, {
+    required bool isOwnMember,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) => ConstrainedBox(
+        key: Key('memberSummary_${member.userId}'),
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(
+          children: [
+            _buildMemberIcon(
+              theme,
+              isOwnMember: isOwnMember,
+              userId: member.userId,
+              isWart: member.role == GroupMemberRole.wart,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _buildMemberName(theme, member, isOwnMember: isOwnMember),
+            ),
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: constraints.maxWidth * 0.38,
+              ),
+              child: _buildMemberBalance(theme, member),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1546,27 +1653,11 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
     GroupMember member, {
     required bool isOwnMember,
   }) {
-    final name = Text(
+    return Text(
       member.username,
       key: Key('memberUsername_${member.userId}'),
       softWrap: true,
       style: _memberNameTextStyle(isOwnMember: isOwnMember),
-    );
-    if (!isOwnMember) return name;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        key: Key('memberOwnUsernameHighlight_${member.userId}'),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
-          ),
-        ),
-        child: name,
-      ),
     );
   }
 
@@ -1980,11 +2071,7 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
 
                   final member = sortedMembers[index - quickBookItemOffset];
                   final menuEntries = _buildMemberMenuEntries(member, ownRole);
-                  final saldoLabel = _saldoStatusLabel(member.strichCount);
-                  final saldoColor = _saldoColor(theme, member.strichCount);
-                  final memberAmountText = _memberAmountText(member);
                   final isOwnMember = _isOwnMember(member);
-                  final showWartBadge = member.role == GroupMemberRole.wart;
                   final showMemberMenu = menuEntries.isNotEmpty;
                   final isUpdatingMember =
                       _updatingMemberUserId == member.userId;
@@ -2060,158 +2147,10 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.center,
-                                        children: [
-                                          _buildMemberIcon(
-                                            theme,
-                                            isOwnMember: isOwnMember,
-                                            userId: member.userId,
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                _buildMemberName(
-                                                  theme,
-                                                  member,
-                                                  isOwnMember: isOwnMember,
-                                                ),
-                                                if (showWartBadge) ...[
-                                                  const SizedBox(height: 6),
-                                                  Wrap(
-                                                    spacing: 6,
-                                                    runSpacing: 6,
-                                                    children: [
-                                                      if (showWartBadge)
-                                                        Tooltip(
-                                                          message:
-                                                              'Bierlistenwart',
-                                                          waitDuration:
-                                                              const Duration(
-                                                                milliseconds:
-                                                                    350,
-                                                              ),
-                                                          child: Container(
-                                                            constraints:
-                                                                const BoxConstraints(
-                                                                  maxWidth: 150,
-                                                                ),
-                                                            padding:
-                                                                const EdgeInsets.symmetric(
-                                                                  horizontal: 7,
-                                                                  vertical: 3,
-                                                                ),
-                                                            decoration: BoxDecoration(
-                                                              color: theme
-                                                                  .colorScheme
-                                                                  .primaryContainer,
-                                                              borderRadius:
-                                                                  BorderRadius.circular(
-                                                                    999,
-                                                                  ),
-                                                            ),
-                                                            child: Row(
-                                                              mainAxisSize:
-                                                                  MainAxisSize
-                                                                      .min,
-                                                              children: [
-                                                                Icon(
-                                                                  Icons
-                                                                      .verified_user,
-                                                                  size: 13,
-                                                                  color: theme
-                                                                      .colorScheme
-                                                                      .onPrimaryContainer,
-                                                                ),
-                                                                const SizedBox(
-                                                                  width: 4,
-                                                                ),
-                                                                Flexible(
-                                                                  child: _buildAdaptiveSingleLineText(
-                                                                    'Bierlistenwart',
-                                                                    style: TextStyle(
-                                                                      fontSize:
-                                                                          12,
-                                                                      fontWeight:
-                                                                          FontWeight
-                                                                              .w600,
-                                                                      color: theme
-                                                                          .colorScheme
-                                                                          .onPrimaryContainer,
-                                                                    ),
-                                                                    minFontSize:
-                                                                        10,
-                                                                  ),
-                                                                ),
-                                                              ],
-                                                            ),
-                                                          ),
-                                                        ),
-                                                    ],
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          ConstrainedBox(
-                                            constraints: const BoxConstraints(
-                                              minWidth: 88,
-                                              maxWidth: 104,
-                                            ),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.end,
-                                              children: [
-                                                Text(
-                                                  member.strichCount.toString(),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 20,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: saldoColor,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 1),
-                                                Text(
-                                                  saldoLabel,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w500,
-                                                    color: saldoColor,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 1),
-                                                if (memberAmountText !=
-                                                    null) ...[
-                                                  Text(
-                                                    memberAmountText,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      fontWeight:
-                                                          FontWeight.w500,
-                                                      color: theme
-                                                          .colorScheme
-                                                          .onSurfaceVariant,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                        ],
+                                      _buildMemberSummary(
+                                        theme,
+                                        member,
+                                        isOwnMember: isOwnMember,
                                       ),
                                       ?notificationSection,
                                     ],

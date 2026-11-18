@@ -98,7 +98,11 @@ class GroupMember {
       username: username ?? this.username,
       strichCount: strichCount ?? this.strichCount,
       role: role ?? this.role,
-      outstandingAmount: outstandingAmount ?? this.outstandingAmount,
+      outstandingAmount:
+          outstandingAmount ??
+          (strichCount == null || strichCount == this.strichCount
+              ? this.outstandingAmount
+              : null),
       canReceiveNotification:
           canReceiveNotification ?? this.canReceiveNotification,
       hasPendingNotification:

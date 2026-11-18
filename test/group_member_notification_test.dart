@@ -3,6 +3,35 @@ import 'package:bierliste/models/group_member_notification.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'changing a member counter invalidates only the old monetary snapshot',
+    () {
+      const member = GroupMember(
+        userId: 7,
+        username: 'Mia',
+        strichCount: 5,
+        outstandingAmount: 7.5,
+        role: GroupMemberRole.member,
+        canReceiveNotification: true,
+      );
+      expect(
+        member.copyWith(role: GroupMemberRole.wart).outstandingAmount,
+        7.5,
+      );
+      expect(member.copyWith(strichCount: 5).outstandingAmount, 7.5);
+      final booked = member.copyWith(strichCount: 105);
+      expect(booked.outstandingAmount, isNull);
+      expect(booked.canReceiveNotification, isTrue);
+      expect(GroupMember.fromJson(booked.toJson()).outstandingAmount, isNull);
+      expect(
+        member
+            .copyWith(strichCount: 105, outstandingAmount: 157.5)
+            .outstandingAmount,
+        157.5,
+      );
+    },
+  );
+
   test('group member parses notification-related fields', () {
     final member = GroupMember.fromJson({
       'userId': 7,

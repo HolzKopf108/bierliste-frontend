@@ -3,6 +3,12 @@
 ## Offline-Sync (aktueller Stand)
 Benutzernamen sind auf maximal 25 Zeichen begrenzt. Registrierung und Profil zeigen
 das Limit an; die Mitgliederliste stellt Namen bei Bedarf mehrzeilig statt abgekuerzt dar.
+In der Mitgliederliste kennzeichnet "Du" die eigene Person; ein Schild am Personen-Icon
+kennzeichnet Bierlistenwarte. Euro-Saldo und Striche stehen rechts untereinander,
+der Name links: Plus bedeutet Guthaben, Minus bedeutet
+Schulden. Diese Anzeigevorzeichen sind bewusst umgekehrt zum serverseitigen Strichsaldo.
+`outstandingAmount` ist nur eine offene Forderung; Guthaben wird aus Strichen und
+Gruppenpreis berechnet. Ohne bekannten Preis wird nur der Strichsaldo angezeigt.
 
 Die Frontend-Unterissues #73 bis #81 zu Backend-Epic #12 sind umgesetzt. Eigene
 Striche werden pro Benutzer und Gruppe dauerhaft als Events gespeichert und ueber

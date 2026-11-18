@@ -2,8 +2,11 @@ import 'dart:io';
 
 import 'package:flutter/rendering.dart';
 
+import 'package:bierliste/models/counter_increment_result.dart';
 import 'package:bierliste/models/group_member.dart';
 import 'package:bierliste/models/user.dart';
+import 'package:bierliste/models/group_settings.dart';
+import 'package:bierliste/services/offline_group_settings_service.dart';
 import 'package:bierliste/providers/auth_provider.dart';
 import 'package:bierliste/providers/group_role_provider.dart';
 import 'package:bierliste/providers/sync_provider.dart';
@@ -11,6 +14,7 @@ import 'package:bierliste/providers/user_provider.dart';
 import 'package:bierliste/screens/group_users_page.dart';
 import 'package:bierliste/services/connectivity_service.dart';
 import 'package:bierliste/services/group_api_service.dart';
+import 'package:bierliste/services/group_counter_api_service.dart';
 import 'package:bierliste/services/offline_group_users_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +31,7 @@ void main() {
     ConnectivityService.testIsDeviceOnline = null;
     ConnectivityService.testIsServerOnline = null;
     GroupApiService.testFetchGroupMembers = null;
+    GroupCounterApiService.testIncrementGroupMemberCounter = null;
     await Hive.close();
   }
 
@@ -36,6 +41,17 @@ void main() {
       'bierliste_group_users_notifications_',
     );
     Hive.init(tempDir!.path);
+    await OfflineGroupSettingsService.saveGroupSettings(
+      'max@example.com',
+      5,
+      const GroupSettings(
+        name: 'Bierfreunde',
+        pricePerStrich: 1.5,
+        onlyWartsCanBookForOthers: true,
+        allowArbitraryMoneySettlements: false,
+        invitePermission: GroupInvitePermission.onlyWarts,
+      ),
+    );
   });
 
   Future<void> pumpUntilFound(
@@ -159,10 +175,209 @@ void main() {
             expect(rect.left, greaterThanOrEqualTo(card.left));
             expect(rect.right, lessThanOrEqualTo(card.right));
             expect(rect.bottom, lessThanOrEqualTo(card.bottom));
+            final balance = tester.getRect(
+              find.byKey(Key('memberBalance_${i + 1}')),
+            );
+            final amount = tester.getRect(
+              find.byKey(Key('memberBalanceAmount_${i + 1}')),
+            );
+            final count = tester.getRect(
+              find.byKey(Key('memberBalanceCount_${i + 1}')),
+            );
+            final menu = tester.getRect(
+              find.byKey(Key('memberActionsMenu_${i + 1}')),
+            );
+            expect(rect.right, lessThanOrEqualTo(balance.left));
+            expect(amount.bottom, lessThanOrEqualTo(count.top));
+            expect(balance.right, lessThanOrEqualTo(menu.left));
+            expect(
+              tester.getSize(find.byKey(Key('memberSummary_${i + 1}'))).height,
+              greaterThanOrEqualTo(48),
+            );
+            expect(find.byKey(Key('memberRoleBadge_${i + 1}')), findsOneWidget);
           }
         },
       );
     }
+  }
+
+  for (final hasPrice in [true, false]) {
+    testWidgets(
+      'balances use user-facing signs and honest credit values with price=$hasPrice',
+      (tester) async {
+        ConnectivityService.testIsOnline = () async => false;
+        if (!hasPrice) {
+          await tester.runAsync(
+            () => OfflineGroupSettingsService.clearGroupSettings(
+              'max@example.com',
+              5,
+            ),
+          );
+        }
+        await saveMembers(tester, const [
+          GroupMember(
+            userId: 1,
+            username: 'Guthaben',
+            strichCount: -7,
+            role: GroupMemberRole.wart,
+            outstandingAmount: 0,
+          ),
+          GroupMember(
+            userId: 2,
+            username: 'Offene Striche',
+            strichCount: 5,
+            role: GroupMemberRole.member,
+            outstandingAmount: 7.5,
+          ),
+          GroupMember(
+            userId: 3,
+            username: 'Neutral',
+            strichCount: 0,
+            role: GroupMemberRole.member,
+            outstandingAmount: 0,
+          ),
+        ]);
+        await pumpPage(
+          tester,
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(
+                value: TestAuthProvider(userEmail: 'max@example.com'),
+              ),
+              ChangeNotifierProvider<UserProvider>.value(
+                value: TestUserProvider(
+                  User(
+                    email: 'max@example.com',
+                    username: 'Guthaben',
+                    lastUpdated: DateTime.utc(2026),
+                    googleUser: false,
+                    userId: 1,
+                  ),
+                ),
+              ),
+              ChangeNotifierProvider<GroupRoleProvider>.value(
+                value: TestGroupRoleProvider(role: GroupMemberRole.wart),
+              ),
+              ChangeNotifierProvider<SyncProvider>.value(
+                value: TestSyncProvider(),
+              ),
+            ],
+            child: const MaterialApp(
+              home: GroupUsersPage(groupId: 5, groupName: 'Bierfreunde'),
+            ),
+          ),
+        );
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('memberBalanceAmount_1')))
+              .data,
+          hasPrice ? '+10,50 €' : '+7 Striche',
+        );
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('memberBalanceAmount_2')))
+              .data,
+          '-7,50 €',
+        );
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('memberBalanceAmount_3')))
+              .data,
+          '0,00 €',
+        );
+        expect(find.text('+7 Striche'), findsOneWidget);
+        expect(find.text('-5 Striche'), findsOneWidget);
+        expect(find.text('Du'), findsOneWidget);
+        expect(find.byKey(const Key('memberOwnLabel_1')), findsOneWidget);
+        expect(find.byTooltip('Bierlistenwart'), findsOneWidget);
+        expect(find.byKey(const Key('memberRoleBadge_1')), findsOneWidget);
+        expect(find.byKey(const Key('memberRoleBadge_2')), findsNothing);
+        expect(find.text('Schulden'), findsNothing);
+        expect(find.text('Ausgeglichen'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final (online, hasPrice) in [
+    (true, true),
+    (false, true),
+    (false, false),
+  ]) {
+    testWidgets(
+      'booking 100 striche refreshes the balance (online=$online, price=$hasPrice)',
+      (tester) async {
+        ConnectivityService.testIsOnline = () async => online;
+        if (!hasPrice) {
+          await tester.runAsync(
+            () => OfflineGroupSettingsService.clearGroupSettings(
+              'max@example.com',
+              5,
+            ),
+          );
+        }
+        const member = GroupMember(
+          userId: 2,
+          username: 'Mia',
+          strichCount: 5,
+          outstandingAmount: 7.5,
+          role: GroupMemberRole.member,
+        );
+        await saveMembers(tester, [member]);
+        final calls = <(int, int, int)>[];
+        GroupCounterApiService.testIncrementGroupMemberCounter =
+            (group, user, amount) async {
+              calls.add((group, user, amount));
+              return CounterIncrementResult(
+                count: 105,
+                incrementRequestId: 42,
+                undoExpiresAt: DateTime.now().add(const Duration(seconds: 30)),
+              );
+            };
+        final result = await tester.runAsync(
+          () => OfflineGroupUsersService.incrementMemberCounter(
+            'max@example.com',
+            5,
+            member,
+            100,
+            affectsCurrentUser: false,
+          ),
+        );
+        expect(result!.errorMessage, isNull);
+        expect(result.hasPendingSync, !online);
+        expect(calls, online ? [(5, 2, 100)] : isEmpty);
+        expect(result.members.single.strichCount, 105);
+        expect(result.members.single.outstandingAmount, isNull);
+        await tester.runAsync(Hive.close);
+        ConnectivityService.testIsOnline = () async => false;
+        await pumpPage(
+          tester,
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(
+                value: TestAuthProvider(userEmail: 'max@example.com'),
+              ),
+              ChangeNotifierProvider<UserProvider>.value(
+                value: TestUserProvider(null),
+              ),
+              ChangeNotifierProvider<GroupRoleProvider>.value(
+                value: TestGroupRoleProvider(role: GroupMemberRole.wart),
+              ),
+              ChangeNotifierProvider<SyncProvider>.value(
+                value: TestSyncProvider(),
+              ),
+            ],
+            child: const MaterialApp(home: GroupUsersPage(groupId: 5)),
+          ),
+        );
+        expect(find.text('-105 Striche'), findsOneWidget);
+        expect(find.text('-7,50 €'), findsNothing);
+        expect(
+          find.text('-157,50 €'),
+          hasPrice ? findsOneWidget : findsNothing,
+        );
+      },
+    );
   }
 
   testWidgets('wart sees reminder status and can open send dialog from menu', (
@@ -235,19 +450,16 @@ void main() {
       ),
     );
 
-    expect(find.text('3,50 €'), findsOneWidget);
+    expect(find.text('-6,00 €'), findsOneWidget);
     expect(find.byKey(const Key('memberNotificationStatus_1')), findsOneWidget);
     expect(find.byKey(const Key('memberNotificationStatus_2')), findsOneWidget);
     expect(find.textContaining('offen'), findsOneWidget);
     expect(find.byKey(const Key('memberNotificationStatus_3')), findsOneWidget);
     expect(find.textContaining('bestätigt'), findsNWidgets(2));
 
-    expect(find.byKey(const Key('memberOwnIconHighlight_1')), findsOneWidget);
-    expect(find.byKey(const Key('memberOwnIconHighlight_2')), findsNothing);
-    expect(
-      find.byKey(const Key('memberOwnUsernameHighlight_1')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('memberOwnLabel_1')), findsOneWidget);
+    expect(find.byKey(const Key('memberOwnLabel_2')), findsNothing);
+    expect(find.byKey(const Key('memberOwnUsernameHighlight_1')), findsNothing);
     expect(find.byKey(const Key('memberOwnUsernameHighlight_2')), findsNothing);
 
     await tester.tap(find.byKey(const Key('memberActionsMenu_3')));
@@ -276,7 +488,7 @@ void main() {
       find.byKey(const Key('sendGroupNotificationMessageField')),
       findsOneWidget,
     );
-    expect(find.text('Bring heute 3,50€ mit'), findsOneWidget);
+    expect(find.text('Bring heute 6,00€ mit'), findsOneWidget);
   });
 
   testWidgets(
@@ -332,7 +544,7 @@ void main() {
       expect(find.byKey(const Key('memberNotificationStatus_2')), findsNothing);
       expect(find.textContaining('offen'), findsNothing);
       expect(find.textContaining('bestätigt'), findsNothing);
-      expect(find.byKey(const Key('memberOwnIconHighlight_2')), findsNothing);
+      expect(find.byKey(const Key('memberOwnLabel_2')), findsNothing);
       expect(
         find.byKey(const Key('memberOwnUsernameHighlight_2')),
         findsNothing,
@@ -340,7 +552,7 @@ void main() {
     },
   );
 
-  testWidgets('own highlight depends on userId and not on matching username', (
+  testWidgets('own label depends on userId and not on matching username', (
     tester,
   ) async {
     ConnectivityService.testIsOnline = () async => false;
@@ -384,7 +596,7 @@ void main() {
       ),
     );
 
-    expect(find.byKey(const Key('memberOwnIconHighlight_2')), findsNothing);
+    expect(find.byKey(const Key('memberOwnLabel_2')), findsNothing);
     expect(find.byKey(const Key('memberOwnUsernameHighlight_2')), findsNothing);
   });
 }

@@ -230,10 +230,9 @@ class _GroupActivityPageState extends State<GroupActivityPage> {
     });
 
     try {
-      final response = await _groupActivityApiService.fetchGroupActivities(
-        widget.groupId,
-        cursor: nextCursor,
-      );
+      final response = await _groupActivityApiService
+          .fetchGroupActivities(widget.groupId, cursor: nextCursor)
+          .timeout(ConnectivityService.interactiveTimeout);
       if (!mounted) {
         return;
       }

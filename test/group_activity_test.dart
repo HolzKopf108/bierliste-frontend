@@ -1,8 +1,62 @@
+import 'dart:typed_data';
+
 import 'package:bierliste/models/group_activity.dart';
+import 'package:bierliste/services/offline_group_activity_service.dart';
 import 'package:bierliste/utils/group_activity_formatter.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
 
 void main() {
+  test('activity cache discards older entries and obsolete cursors', () async {
+    final box = await Hive.openBox('group_activity_cache', bytes: Uint8List(0));
+    addTearDown(Hive.close);
+    const email = 'offline@example.com';
+    const groupId = 5;
+    final response = GroupActivitiesResponse(
+      items: List.generate(
+        30,
+        (index) => GroupActivity(
+          id: 30 - index,
+          timestamp: DateTime.utc(2026),
+          type: ActivityType.strichIncremented,
+          actorName: 'Max',
+        ),
+      ),
+      nextCursor: 'page-after-30',
+      limit: 30,
+    );
+    const key = 'group_activity_cache_${email}_$groupId';
+    await box.put(key, response.toJson());
+
+    final cached = await OfflineGroupActivityService.getGroupActivities(
+      email,
+      groupId,
+    );
+    expect(
+      cached!.items.map((entry) => entry.id),
+      List.generate(20, (index) => 30 - index),
+    );
+    expect(cached.nextCursor, isNull);
+    expect(box.get(key)['items'], hasLength(20));
+
+    await OfflineGroupActivityService.saveGroupActivities(
+      email,
+      groupId,
+      GroupActivitiesResponse(
+        items: response.items.take(20).toList(),
+        nextCursor: 'page-after-20',
+        limit: 20,
+      ),
+    );
+    expect(
+      (await OfflineGroupActivityService.getGroupActivities(
+        email,
+        groupId,
+      ))!.nextCursor,
+      'page-after-20',
+    );
+  });
+
   test('unknown activity types fall back to unknown', () {
     final activity = GroupActivity.fromJson({
       'id': 42,

@@ -18,6 +18,20 @@ bleiben der bisherige Stand und offline vorgemerkte Striche sichtbar.
 Die Frontend-Unterissues #73 bis #81 zu Backend-Epic #12 sind umgesetzt. Eigene
 Striche werden pro Benutzer und Gruppe dauerhaft als Events gespeichert und ueber
 die idempotente Batch-API synchronisiert. Status und Sync-Probleme sind im UI sichtbar.
+
+Bereits angemeldete Benutzer starten mit der zuletzt gespeicherten Gruppenliste.
+Gruppenzaehler und Mitglieder sind aus dem Cache nutzbar, waehrend der Serverstand
+mit kurzem Timeout nachgeladen wird. Die letzten 20 Verlaufsdaten pro Gruppe
+bleiben lokal; aeltere Seiten sind online abrufbar. Gruppen- und Profileinstellungen
+werden erst nach einem erfolgreichen Serverabruf angezeigt.
+
+Mitgliederbuchungen, Strichausgleiche und Geldeinzahlungen verwenden dieselbe
+idempotente Sync-API. Aenderungen erscheinen sofort lokal. Hat sich der Strichpreis
+vor einer Einzahlung geaendert, wird sie abgelehnt und im Sync-Status angezeigt.
+Das Backend mit den neuen Event-Typen muss vor der App aktualisiert werden.
+Offene Mitgliederbuchungen aus aelteren App-Versionen bitte vor dem Update
+synchronisieren. Nicht sicher bestaetigte Altbuchungen werden zur Pruefung
+angezeigt und nicht automatisch erneut gesendet.
 Details, Grenzen und manuelle Testschritte stehen in [OFFLINE_SYNC.md](OFFLINE_SYNC.md).
 Automatisierte Tests: `flutter test`; CI: `.github/workflows/flutter-tests.yml`.
 Aktuelle SDK-Versionen und Migrationen: [DEPENDENCY_UPGRADE.md](DEPENDENCY_UPGRADE.md).

@@ -56,14 +56,26 @@ class PendingSyncOperation {
   }
 
   Map<String, dynamic> toClientEvent() {
-    if (operationType != incrementOwnCounter || clientEventId == null) {
+    final type = switch (operationType) {
+      incrementOwnCounter => 'INCREMENT_SELF',
+      incrementGroupMemberCounter => 'INCREMENT_OTHER',
+      settleGroupMemberStriche => 'SETTLE_STRICHE',
+      settleGroupMemberMoney => 'SETTLE_MONEY',
+      _ => null,
+    };
+    if (type == null || clientEventId == null) {
       throw StateError('Operation wird von der Sync-API nicht unterstuetzt');
     }
     return {
       'clientEventId': clientEventId,
-      'type': 'INCREMENT_SELF',
+      'type': type,
       'groupId': groupId,
-      'payload': payload,
+      'payload': {
+        'amount': payload['amount'],
+        if (type != 'INCREMENT_SELF') 'targetUserId': payload['targetUserId'],
+        if (type == 'SETTLE_MONEY')
+          'expectedPricePerStrich': payload['expectedPricePerStrich'],
+      },
       'clientTimestamp': createdAt.toUtc().toIso8601String(),
     };
   }

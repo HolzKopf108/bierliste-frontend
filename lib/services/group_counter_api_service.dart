@@ -47,7 +47,7 @@ class GroupCounterApiService {
               .map((operation) => operation.toClientEvent())
               .toList(),
         },
-      ).timeout(const Duration(seconds: 20));
+      ).timeout(const Duration(seconds: 8));
       _ensureSuccess(response, 'Synchronisierung fehlgeschlagen');
       final data = _decode(response.body);
       if (data is! Map || data['results'] is! List) {
@@ -75,9 +75,24 @@ class GroupCounterApiService {
         throw GroupCounterApiException('Unbekannter Sync-Status');
       }
       if (result['status'] != 'failed') {
-        CounterIncrementResult.fromJson(
-          Map<String, dynamic>.from(result['serverStateDelta'] as Map),
+        final operation = operations.firstWhere(
+          (operation) => operation.clientEventId == result['clientEventId'],
         );
+        final delta = Map<String, dynamic>.from(
+          result['serverStateDelta'] as Map,
+        );
+        if (operation.operationType ==
+                PendingSyncOperation.settleGroupMemberMoney ||
+            operation.operationType ==
+                PendingSyncOperation.settleGroupMemberStriche) {
+          if (delta['count'] is! int) {
+            throw GroupCounterApiException(
+              'Ungültiger Saldo in der Sync-Antwort',
+            );
+          }
+        } else {
+          CounterIncrementResult.fromJson(delta);
+        }
       }
     }
     return results;

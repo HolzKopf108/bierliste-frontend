@@ -106,8 +106,10 @@ class PendingSyncQueueService {
         .where((entry) => entry.id == operationId)
         .firstOrNull;
     if (operation == null ||
-        operation.domain != PendingSyncOperation.domainCounter ||
-        operation.operationType != PendingSyncOperation.incrementOwnCounter ||
+        (operation.operationType != PendingSyncOperation.incrementOwnCounter &&
+            !(operation.operationType ==
+                    PendingSyncOperation.incrementGroupMemberCounter &&
+                operation.payload['ledgerProtocol'] == 1)) ||
         operation.status != 'pending' ||
         operation.retryCount != 0) {
       return false;
@@ -118,6 +120,26 @@ class PendingSyncQueueService {
       operations.where((entry) => entry.id != operationId).toList(),
     );
     return true;
+  });
+
+  static Future<List<PendingSyncOperation>> claimReadyOperations(
+    String userEmail,
+    Iterable<String> operationIds,
+  ) => _withMutationLock(userEmail, (box) async {
+    final ids = operationIds.toSet();
+    final claimed = <PendingSyncOperation>[];
+    final operations = _readOperationsFromBox(box, userEmail).map((operation) {
+      if (!ids.contains(operation.id) || !operation.isReadyForSync) {
+        return operation;
+      }
+      final syncing = operation.copyWith(status: 'syncing');
+      claimed.add(syncing);
+      return syncing;
+    }).toList();
+    if (claimed.isNotEmpty) {
+      await _writeOperationsToBox(box, userEmail, operations);
+    }
+    return claimed;
   });
 
   static Future<void> removeGroupOperations(
@@ -327,8 +349,11 @@ class PendingSyncQueueService {
           (operation) =>
               operation.groupId == groupId &&
               operation.status != 'failed' &&
-              operation.operationType ==
-                  PendingSyncOperation.incrementOwnCounter &&
+              (operation.operationType ==
+                      PendingSyncOperation.incrementOwnCounter ||
+                  operation.operationType ==
+                      PendingSyncOperation.undoOwnCounterIncrement ||
+                  operation.payload['affectsCurrentUser'] == true) &&
               (operation.status == 'syncing' || operation.retryCount > 0),
         )) {
       return;

@@ -3,13 +3,11 @@ import 'dart:async';
 import 'package:bierliste/models/confirmed_counter_increment.dart';
 import 'package:bierliste/models/counter_increment_result.dart';
 import 'package:bierliste/models/group_member.dart';
-import 'package:bierliste/models/group_settlement_result.dart';
 import 'package:bierliste/models/pending_sync_operation.dart';
 import 'package:bierliste/services/connectivity_service.dart';
 import 'package:bierliste/services/group_api_service.dart';
 import 'package:bierliste/services/group_counter_api_service.dart';
 import 'package:bierliste/services/group_role_cache_service.dart';
-import 'package:bierliste/services/group_settlement_api_service.dart';
 import 'package:bierliste/services/http_service.dart';
 import 'package:bierliste/services/offline_strich_service.dart';
 import 'package:bierliste/services/pending_sync_queue_service.dart';
@@ -34,7 +32,7 @@ class OfflineGroupUsersActionResult {
 
 class OfflineGroupUsersService {
   static const _boxName = 'group_member_cache';
-  static const _requestTimeout = Duration(seconds: 5);
+  static const _requestTimeout = ConnectivityService.interactiveTimeout;
   static const _moneySettlementTolerance = 0.0001;
 
   static Future<Box> _openBox() async {
@@ -48,12 +46,21 @@ class OfflineGroupUsersService {
   static Future<void> saveGroupMembers(
     String userEmail,
     int groupId,
-    List<GroupMember> members,
-  ) async {
+    List<GroupMember> members, {
+    List<PendingSyncOperation>? operations,
+  }) async {
+    final ledger =
+        operations ?? await PendingSyncQueueService.getOperations(userEmail);
+    final baseline = _applyLedgerDeltas(
+      members,
+      ledger,
+      groupId,
+      direction: -1,
+    );
     final box = await _openBox();
     await box.put(
       _groupMembersKey(userEmail, groupId),
-      members.map((member) => member.toJson()).toList(),
+      baseline.map((member) => member.toJson()).toList(),
     );
   }
 
@@ -68,13 +75,15 @@ class OfflineGroupUsersService {
     }
 
     try {
-      return rawList.map<GroupMember>((entry) {
+      final baseline = rawList.map<GroupMember>((entry) {
         if (entry is! Map) {
           throw const FormatException('Ungültiger Cache-Eintrag');
         }
 
         return GroupMember.fromJson(Map<String, dynamic>.from(entry));
       }).toList();
+      final ledger = await PendingSyncQueueService.getOperations(userEmail);
+      return _applyLedgerDeltas(baseline, ledger, groupId);
     } catch (_) {
       await box.delete(_groupMembersKey(userEmail, groupId));
       return null;
@@ -91,15 +100,41 @@ class OfflineGroupUsersService {
     int groupId, {
     Duration timeout = _requestTimeout,
   }) async {
+    final operations = await PendingSyncQueueService.getOperations(userEmail);
+    final revision = PendingSyncQueueService.revision(userEmail);
+    if (operations.any(
+      (operation) =>
+          operation.groupId == groupId &&
+          operation.status != 'failed' &&
+          (_changesMemberStrichCount(operation) ||
+              operation.operationType ==
+                  PendingSyncOperation.incrementOwnCounter) &&
+          (operation.status == 'syncing' || operation.retryCount > 0),
+    )) {
+      final cached = await getGroupMembers(userEmail, groupId);
+      if (cached != null) return cached;
+    }
     final backendMembers = await GroupApiService()
         .fetchGroupMembers(groupId)
         .timeout(timeout);
-    final effectiveMembers = await _applyPendingOperationsOverlay(
+    if (PendingSyncQueueService.revision(userEmail) != revision) {
+      final cached = await getGroupMembers(userEmail, groupId);
+      if (cached != null) return cached;
+    }
+    final currentOperations = await PendingSyncQueueService.getOperations(
       userEmail,
+    );
+    final effectiveMembers = _applyOperationsOverlay(
+      currentOperations,
       groupId,
       backendMembers,
     );
-    await saveGroupMembers(userEmail, groupId, effectiveMembers);
+    await saveGroupMembers(
+      userEmail,
+      groupId,
+      effectiveMembers,
+      operations: currentOperations,
+    );
     return effectiveMembers;
   }
 
@@ -264,7 +299,7 @@ class OfflineGroupUsersService {
       );
     }
 
-    return _queueAndSyncSettlement(
+    return _queueMemberLedgerAction(
       userEmail,
       groupId,
       member,
@@ -272,7 +307,7 @@ class OfflineGroupUsersService {
       amount: amount,
       localStrichDelta: -settlementStriche,
       affectsCurrentUser: affectsCurrentUser,
-      fallbackErrorMessage: 'Geld konnte nicht eingezahlt werden',
+      expectedPricePerStrich: pricePerStrich,
     );
   }
 
@@ -292,7 +327,7 @@ class OfflineGroupUsersService {
       );
     }
 
-    return _queueAndSyncSettlement(
+    return _queueMemberLedgerAction(
       userEmail,
       groupId,
       member,
@@ -300,7 +335,6 @@ class OfflineGroupUsersService {
       amount: amount,
       localStrichDelta: -amount,
       affectsCurrentUser: affectsCurrentUser,
-      fallbackErrorMessage: 'Striche konnten nicht verrechnet werden',
     );
   }
 
@@ -320,13 +354,14 @@ class OfflineGroupUsersService {
       );
     }
 
-    return _queueAndSyncCounterIncrement(
+    return _queueMemberLedgerAction(
       userEmail,
       groupId,
       member,
-      amount,
+      operationType: PendingSyncOperation.incrementGroupMemberCounter,
+      amount: amount,
+      localStrichDelta: amount,
       affectsCurrentUser: affectsCurrentUser,
-      fallbackErrorMessage: 'Striche konnten nicht gespeichert werden',
     );
   }
 
@@ -391,7 +426,7 @@ class OfflineGroupUsersService {
         );
       }
 
-      return _queueAndSyncCounterUndo(
+      return _queueCounterUndo(
         userEmail,
         groupId,
         member,
@@ -399,7 +434,6 @@ class OfflineGroupUsersService {
         amount,
         affectsCurrentUser: affectsCurrentUser,
         confirmed: confirmed,
-        isSyncing: isSyncing,
       );
     }
 
@@ -414,20 +448,13 @@ class OfflineGroupUsersService {
               operation.groupId == groupId;
         }, orElse: () => null);
 
-    if (originalOperation != null && !isSyncing) {
-      final updatedMembers = _applySettlementDeltaToMembers(
-        members,
-        member.userId,
-        -amount,
-        fallbackMember: member,
-        addIfMissing: true,
-      );
-      await saveGroupMembers(userEmail, groupId, updatedMembers);
-      await PendingSyncQueueService.removeOperations(userEmail, [
-        originalOperation.id,
-      ]);
+    if (originalOperation != null &&
+        await PendingSyncQueueService.removeUnsentCounterIncrement(
+          userEmail,
+          originalOperation.id,
+        )) {
       return OfflineGroupUsersActionResult(
-        members: updatedMembers,
+        members: await _currentMembers(userEmail, groupId),
         hasPendingSync: await PendingSyncQueueService.hasPendingOperations(
           userEmail,
         ),
@@ -435,15 +462,14 @@ class OfflineGroupUsersService {
       );
     }
 
-    if (originalOperation != null) {
-      return _queueAndSyncCounterUndo(
+    if (originalOperation != null && originalOperation.status != 'failed') {
+      return _queueCounterUndo(
         userEmail,
         groupId,
         member,
         localOperationId,
         amount,
         affectsCurrentUser: affectsCurrentUser,
-        isSyncing: true,
       );
     }
 
@@ -485,11 +511,6 @@ class OfflineGroupUsersService {
     int? groupId,
   }) async {
     var operations = await PendingSyncQueueService.getOperations(userEmail);
-    operations = await _removeLocallyUndonePendingCounterIncrements(
-      userEmail,
-      operations,
-      groupId: groupId,
-    );
     final syncableOperations = operations.where((operation) {
       if (operation.domain != PendingSyncOperation.domainGroupUsers) {
         return false;
@@ -521,6 +542,18 @@ class OfflineGroupUsersService {
 
     for (final operation in syncableOperations) {
       if (!operations.any((entry) => entry.id == operation.id)) {
+        continue;
+      }
+      if (_changesMemberStrichCount(operation) &&
+          operations
+              .takeWhile((entry) => entry.id != operation.id)
+              .any(
+                (entry) =>
+                    entry.status != 'failed' &&
+                    entry.groupId == operation.groupId &&
+                    _changesMemberStrichCount(entry) &&
+                    _targetUserId(entry) == _targetUserId(operation),
+              )) {
         continue;
       }
 
@@ -581,88 +614,9 @@ class OfflineGroupUsersService {
               operation.groupId,
             );
           } catch (_) {}
-        } else if (_isSettlementOperation(operation)) {
-          final settlement = await _syncSettlementOperation(operation);
-          await PendingSyncQueueService.removeOperations(userEmail, [
-            operation.id,
-          ]);
+        } else if (_isMemberLedgerAction(operation)) {
+          await _syncMemberLedgerAction(userEmail, operation);
           operations = await PendingSyncQueueService.getOperations(userEmail);
-          final updatedMembers = await _membersAfterSuccessfulSettlement(
-            userEmail,
-            operation.groupId,
-            _targetUserId(operation),
-            settlement,
-          );
-          final resolvedCount = _resolvedCountForMembers(
-            updatedMembers,
-            _targetUserId(operation),
-            settlement,
-          );
-          if (_affectsCurrentUser(operation) && resolvedCount != null) {
-            await OfflineStrichService.saveLastOnlineCounter(
-              userEmail,
-              operation.groupId,
-              resolvedCount,
-            );
-          }
-        } else if (_isCounterIncrementOperation(operation)) {
-          SyncDebugService.log(
-            'OfflineGroupUsersService',
-            'syncing member counter increment',
-            details: {
-              'operationId': operation.id,
-              'groupId': operation.groupId,
-              'targetUserId': _targetUserId(operation),
-              'amount': _intAmount(operation),
-            },
-          );
-          final increment = await _syncCounterIncrementOperation(operation);
-          await PendingSyncQueueService.removeOperations(userEmail, [
-            operation.id,
-          ]);
-          operations = await PendingSyncQueueService.getOperations(userEmail);
-          await OfflineStrichService.saveConfirmedIncrement(
-            userEmail,
-            ConfirmedCounterIncrement(
-              localOperationId: operation.id,
-              groupId: operation.groupId,
-              amount: _intAmount(operation),
-              incrementRequestId: increment.incrementRequestId,
-              undoExpiresAt: increment.undoExpiresAt,
-              targetUserId: _targetUserId(operation),
-              targetUsername: _targetUsername(operation),
-              affectsCurrentUser: _affectsCurrentUser(operation),
-            ),
-          );
-          final updatedMembers = await _membersAfterSuccessfulCounterIncrement(
-            userEmail,
-            operation.groupId,
-            _targetUserId(operation),
-            increment.count,
-          );
-          final effectiveCount = _resolvedCountFromMembers(
-            updatedMembers,
-            _targetUserId(operation),
-            fallbackCount: increment.count,
-          );
-          if (_affectsCurrentUser(operation) && effectiveCount != null) {
-            await OfflineStrichService.saveLastOnlineCounter(
-              userEmail,
-              operation.groupId,
-              effectiveCount,
-            );
-          }
-          SyncDebugService.log(
-            'OfflineGroupUsersService',
-            'member counter increment synced',
-            details: {
-              'operationId': operation.id,
-              'groupId': operation.groupId,
-              'targetUserId': _targetUserId(operation),
-              'count': increment.count,
-              'incrementRequestId': increment.incrementRequestId,
-            },
-          );
         } else if (_isCounterUndoOperation(operation)) {
           SyncDebugService.log(
             'OfflineGroupUsersService',
@@ -711,23 +665,6 @@ class OfflineGroupUsersService {
           );
           operations = await PendingSyncQueueService.getOperations(userEmail);
         }
-      } on GroupSettlementApiException catch (e) {
-        allSuccessful = false;
-        if (_isPermanentFailure(e.statusCode)) {
-          await PendingSyncQueueService.removeOperations(userEmail, [
-            operation.id,
-          ]);
-          operations = await PendingSyncQueueService.getOperations(userEmail);
-          try {
-            await refreshGroupMembers(userEmail, operation.groupId);
-          } catch (_) {}
-        } else {
-          await PendingSyncQueueService.replaceOperation(
-            userEmail,
-            PendingSyncQueueService.scheduleRetry(operation),
-          );
-          operations = await PendingSyncQueueService.getOperations(userEmail);
-        }
       } on GroupCounterApiException catch (e) {
         allSuccessful = false;
         SyncDebugService.log(
@@ -742,9 +679,16 @@ class OfflineGroupUsersService {
           },
         );
         if (_isPermanentFailure(e.statusCode)) {
-          await PendingSyncQueueService.removeOperations(userEmail, [
-            operation.id,
-          ]);
+          if (_isMemberLedgerAction(operation)) {
+            await PendingSyncQueueService.replaceOperation(
+              userEmail,
+              operation.copyWith(status: 'failed', error: e.message),
+            );
+          } else {
+            await PendingSyncQueueService.removeOperations(userEmail, [
+              operation.id,
+            ]);
+          }
           operations = await PendingSyncQueueService.getOperations(userEmail);
           try {
             await refreshGroupMembers(userEmail, operation.groupId);
@@ -911,327 +855,29 @@ class OfflineGroupUsersService {
     }
   }
 
-  static Future<OfflineGroupUsersActionResult> _queueAndSyncCounterIncrement(
-    String userEmail,
-    int groupId,
-    GroupMember member,
-    int amount, {
-    required bool affectsCurrentUser,
-    required String fallbackErrorMessage,
-  }) async {
-    final previousMembers = await _currentMembers(userEmail, groupId);
-    final optimisticMembers = _applySettlementDeltaToMembers(
-      previousMembers,
-      member.userId,
-      amount,
-      fallbackMember: member,
-      addIfMissing: true,
-    );
-    await saveGroupMembers(userEmail, groupId, optimisticMembers);
-
-    final operation = PendingSyncQueueService.createOperation(
-      userEmail: userEmail,
-      domain: PendingSyncOperation.domainGroupUsers,
-      operationType: PendingSyncOperation.incrementGroupMemberCounter,
-      groupId: groupId,
-      payload: {
-        'targetUserId': member.userId,
-        'targetUsername': member.username,
-        'amount': amount,
-        'localStrichDelta': amount,
-        'affectsCurrentUser': affectsCurrentUser,
-      },
-    );
-    await PendingSyncQueueService.addOperation(operation);
-    SyncDebugService.log(
-      'OfflineGroupUsersService',
-      'member counter increment queued',
-      details: {
-        'userEmail': userEmail,
-        'groupId': groupId,
-        'targetUserId': member.userId,
-        'operationId': operation.id,
-        'amount': amount,
-      },
-    );
-
-    if (!await ConnectivityService.isOnline()) {
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-        localOperationId: operation.id,
-      );
-    }
-
-    try {
-      final increment = await _syncCounterIncrementOperation(operation);
-      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
-      await OfflineStrichService.saveConfirmedIncrement(
-        userEmail,
-        ConfirmedCounterIncrement(
-          localOperationId: operation.id,
-          groupId: groupId,
-          amount: amount,
-          incrementRequestId: increment.incrementRequestId,
-          undoExpiresAt: increment.undoExpiresAt,
-          targetUserId: member.userId,
-          targetUsername: member.username,
-          affectsCurrentUser: affectsCurrentUser,
-        ),
-      );
-      final syncedMembers = await _membersAfterSuccessfulCounterIncrement(
-        userEmail,
-        groupId,
-        member.userId,
-        increment.count,
-      );
-      final effectiveCount = _resolvedCountFromMembers(
-        syncedMembers,
-        member.userId,
-        fallbackCount: increment.count,
-      );
-      if (affectsCurrentUser && effectiveCount != null) {
-        await OfflineStrichService.saveLastOnlineCounter(
-          userEmail,
-          groupId,
-          effectiveCount,
-        );
-      }
-      SyncDebugService.log(
-        'OfflineGroupUsersService',
-        'member counter increment synced immediately',
-        details: {
-          'userEmail': userEmail,
-          'groupId': groupId,
-          'targetUserId': member.userId,
-          'operationId': operation.id,
-          'count': increment.count,
-          'incrementRequestId': increment.incrementRequestId,
-        },
-      );
-
-      return OfflineGroupUsersActionResult(
-        members: syncedMembers,
-        hasPendingSync: false,
-        localOperationId: operation.id,
-      );
-    } on UnauthorizedException {
-      rethrow;
-    } on GroupCounterApiException catch (e) {
-      if (_isPermanentFailure(e.statusCode)) {
-        await PendingSyncQueueService.removeOperations(userEmail, [
-          operation.id,
-        ]);
-        final restoredMembers = await _restoreMembersAfterPermanentFailure(
-          userEmail,
-          groupId,
-          previousMembers,
-        );
-        return OfflineGroupUsersActionResult(
-          members: restoredMembers,
-          hasPendingSync: false,
-          shouldReloadUi: _shouldReloadUi(e.statusCode),
-          errorMessage: _friendlyCounterIncrementError(
-            e,
-            fallbackMessage: fallbackErrorMessage,
-          ),
-          localOperationId: operation.id,
-        );
-      }
-
-      SyncDebugService.log(
-        'OfflineGroupUsersService',
-        'member counter increment kept queued after immediate sync failure',
-        details: {
-          'userEmail': userEmail,
-          'groupId': groupId,
-          'targetUserId': member.userId,
-          'operationId': operation.id,
-          'statusCode': e.statusCode,
-          'message': e.message,
-        },
-      );
-
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-        localOperationId: operation.id,
-      );
-    } catch (_) {
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-        localOperationId: operation.id,
-      );
-    }
-  }
-
-  static Future<OfflineGroupUsersActionResult> _queueAndSyncCounterUndo(
+  static Future<OfflineGroupUsersActionResult> _queueCounterUndo(
     String userEmail,
     int groupId,
     GroupMember member,
     String localOperationId,
     int amount, {
     required bool affectsCurrentUser,
-    required bool isSyncing,
     ConfirmedCounterIncrement? confirmed,
-  }) async {
-    final previousMembers = await _currentMembers(userEmail, groupId);
-    final optimisticMembers = _applySettlementDeltaToMembers(
-      previousMembers,
-      member.userId,
-      -amount,
-      fallbackMember: member,
-      addIfMissing: true,
-    );
-    await saveGroupMembers(userEmail, groupId, optimisticMembers);
+  }) => _queueMemberLedgerAction(
+    userEmail,
+    groupId,
+    member,
+    operationType: PendingSyncOperation.undoGroupMemberCounterIncrement,
+    amount: amount,
+    localStrichDelta: -amount,
+    affectsCurrentUser: affectsCurrentUser,
+    extraPayload: {
+      'localOperationId': localOperationId,
+      'undoExpiresAt': ?confirmed?.undoExpiresAt.toUtc().toIso8601String(),
+    },
+  );
 
-    final operation = PendingSyncQueueService.createOperation(
-      userEmail: userEmail,
-      domain: PendingSyncOperation.domainGroupUsers,
-      operationType: PendingSyncOperation.undoGroupMemberCounterIncrement,
-      groupId: groupId,
-      payload: {
-        'localOperationId': localOperationId,
-        'targetUserId': member.userId,
-        'targetUsername': member.username,
-        'amount': amount,
-        'localStrichDelta': -amount,
-        'affectsCurrentUser': affectsCurrentUser,
-        if (confirmed != null)
-          'incrementRequestId': confirmed.incrementRequestId,
-        if (confirmed != null)
-          'undoExpiresAt': confirmed.undoExpiresAt.toUtc().toIso8601String(),
-      },
-    );
-    await PendingSyncQueueService.addOperation(operation);
-    SyncDebugService.log(
-      'OfflineGroupUsersService',
-      'member counter undo queued',
-      details: {
-        'userEmail': userEmail,
-        'groupId': groupId,
-        'targetUserId': member.userId,
-        'operationId': operation.id,
-        'localOperationId': localOperationId,
-        'amount': amount,
-        'isSyncing': isSyncing,
-        'hasConfirmed': confirmed != null,
-      },
-    );
-
-    final isOnline = await ConnectivityService.isOnline();
-    if (!isOnline || isSyncing || confirmed == null) {
-      SyncDebugService.log(
-        'OfflineGroupUsersService',
-        'member counter undo left in queue instead of direct sync',
-        details: {
-          'userEmail': userEmail,
-          'groupId': groupId,
-          'targetUserId': member.userId,
-          'operationId': operation.id,
-          'localOperationId': localOperationId,
-          'isOnline': isOnline,
-          'isSyncing': isSyncing,
-          'hasConfirmed': confirmed != null,
-        },
-      );
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-        localOperationId: localOperationId,
-      );
-    }
-
-    try {
-      final undo = await GroupCounterApiService().undoCounterIncrement(
-        groupId,
-        confirmed.incrementRequestId,
-      );
-      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
-      await OfflineStrichService.removeConfirmedIncrement(
-        userEmail,
-        groupId,
-        localOperationId,
-      );
-      final syncedMembers = await _membersAfterSuccessfulCounterIncrement(
-        userEmail,
-        groupId,
-        member.userId,
-        undo.count,
-      );
-      final effectiveCount = _resolvedCountFromMembers(
-        syncedMembers,
-        member.userId,
-        fallbackCount: undo.count,
-      );
-      if (affectsCurrentUser && effectiveCount != null) {
-        await OfflineStrichService.saveLastOnlineCounter(
-          userEmail,
-          groupId,
-          effectiveCount,
-        );
-      }
-      SyncDebugService.log(
-        'OfflineGroupUsersService',
-        'member counter undo synced immediately',
-        details: {
-          'userEmail': userEmail,
-          'groupId': groupId,
-          'targetUserId': member.userId,
-          'operationId': operation.id,
-          'localOperationId': localOperationId,
-          'count': undo.count,
-          'incrementRequestId': confirmed.incrementRequestId,
-        },
-      );
-
-      return OfflineGroupUsersActionResult(
-        members: syncedMembers,
-        hasPendingSync: false,
-        localOperationId: localOperationId,
-      );
-    } on UnauthorizedException {
-      rethrow;
-    } on GroupCounterApiException catch (e) {
-      if (_isPermanentFailure(e.statusCode)) {
-        await PendingSyncQueueService.removeOperations(userEmail, [
-          operation.id,
-        ]);
-        await OfflineStrichService.removeConfirmedIncrement(
-          userEmail,
-          groupId,
-          localOperationId,
-        );
-        final restoredMembers = await _restoreMembersAfterPermanentFailure(
-          userEmail,
-          groupId,
-          previousMembers,
-        );
-        return OfflineGroupUsersActionResult(
-          members: restoredMembers,
-          hasPendingSync: false,
-          shouldReloadUi: _shouldReloadUi(e.statusCode),
-          errorMessage: _friendlyCounterUndoError(e),
-          localOperationId: localOperationId,
-        );
-      }
-
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-        localOperationId: localOperationId,
-      );
-    } catch (_) {
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-        localOperationId: localOperationId,
-      );
-    }
-  }
-
-  static Future<OfflineGroupUsersActionResult> _queueAndSyncSettlement(
+  static Future<OfflineGroupUsersActionResult> _queueMemberLedgerAction(
     String userEmail,
     int groupId,
     GroupMember member, {
@@ -1239,17 +885,13 @@ class OfflineGroupUsersService {
     required num amount,
     required int localStrichDelta,
     required bool affectsCurrentUser,
-    required String fallbackErrorMessage,
+    double? expectedPricePerStrich,
+    Map<String, dynamic> extraPayload = const {},
   }) async {
-    final previousMembers = await _currentMembers(userEmail, groupId);
-    final optimisticMembers = _applySettlementDeltaToMembers(
-      previousMembers,
-      member.userId,
-      localStrichDelta,
-      fallbackMember: member,
-      addIfMissing: true,
-    );
-    await saveGroupMembers(userEmail, groupId, optimisticMembers);
+    final members = await _currentMembers(userEmail, groupId);
+    if (!members.any((entry) => entry.userId == member.userId)) {
+      await saveGroupMembers(userEmail, groupId, [...members, member]);
+    }
 
     final operation = PendingSyncQueueService.createOperation(
       userEmail: userEmail,
@@ -1258,94 +900,22 @@ class OfflineGroupUsersService {
       groupId: groupId,
       payload: {
         'targetUserId': member.userId,
+        'targetUsername': member.username,
         'amount': amount,
         'localStrichDelta': localStrichDelta,
         'affectsCurrentUser': affectsCurrentUser,
+        'ledgerProtocol': 1,
+        'expectedPricePerStrich': ?expectedPricePerStrich,
+        ...extraPayload,
       },
     );
     await PendingSyncQueueService.addOperation(operation);
 
-    if (!await ConnectivityService.isOnline()) {
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-      );
-    }
-
-    try {
-      final settlement = await _syncSettlementOperation(operation);
-      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
-      final syncedMembers = await _membersAfterSuccessfulSettlement(
-        userEmail,
-        groupId,
-        member.userId,
-        settlement,
-      );
-      final resolvedCount = _resolvedCountForMembers(
-        syncedMembers,
-        member.userId,
-        settlement,
-      );
-      if (affectsCurrentUser && resolvedCount != null) {
-        await OfflineStrichService.saveLastOnlineCounter(
-          userEmail,
-          groupId,
-          resolvedCount,
-        );
-      }
-
-      return OfflineGroupUsersActionResult(
-        members: syncedMembers,
-        hasPendingSync: false,
-      );
-    } on UnauthorizedException {
-      rethrow;
-    } on GroupSettlementApiException catch (e) {
-      if (_isPermanentFailure(e.statusCode)) {
-        await PendingSyncQueueService.removeOperations(userEmail, [
-          operation.id,
-        ]);
-        final restoredMembers = await _restoreMembersAfterPermanentFailure(
-          userEmail,
-          groupId,
-          previousMembers,
-        );
-        return OfflineGroupUsersActionResult(
-          members: restoredMembers,
-          hasPendingSync: false,
-          shouldReloadUi: _shouldReloadUi(e.statusCode),
-          errorMessage: _friendlySettlementError(
-            e,
-            operationType: operationType,
-            fallbackMessage: fallbackErrorMessage,
-          ),
-        );
-      }
-
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-      );
-    } on TimeoutException {
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-      );
-    } catch (_) {
-      return OfflineGroupUsersActionResult(
-        members: optimisticMembers,
-        hasPendingSync: true,
-      );
-    }
-  }
-
-  static Future<List<GroupMember>> _applySettlementResponse(
-    String userEmail,
-    int groupId,
-    GroupSettlementResult settlement,
-  ) async {
-    await _mergeUpdatedMember(userEmail, groupId, settlement.member);
-    return (await getGroupMembers(userEmail, groupId)) ?? [];
+    return OfflineGroupUsersActionResult(
+      members: await _currentMembers(userEmail, groupId),
+      hasPendingSync: true,
+      localOperationId: operation.id,
+    );
   }
 
   static Future<List<GroupMember>> _applyResolvedStrichCount(
@@ -1365,92 +935,105 @@ class OfflineGroupUsersService {
     return updatedMembers;
   }
 
-  static Future<List<GroupMember>> _membersAfterSuccessfulSettlement(
-    String userEmail,
-    int groupId,
-    int targetUserId,
-    GroupSettlementResult settlement,
-  ) async {
-    if (await _hasPendingGroupUserOperations(userEmail, groupId)) {
-      return refreshGroupMembers(userEmail, groupId);
-    }
-
-    return _applySettlementResponse(userEmail, groupId, settlement);
-  }
-
   static Future<List<GroupMember>> _membersAfterSuccessfulCounterIncrement(
     String userEmail,
     int groupId,
     int targetUserId,
     int count,
   ) async {
-    if (await _hasPendingGroupUserOperations(userEmail, groupId)) {
-      try {
-        return await refreshGroupMembers(userEmail, groupId);
-      } catch (e) {
-        SyncDebugService.log(
-          'OfflineGroupUsersService',
-          'member refresh failed after successful counter update, falling back to local overlay',
-          details: {
-            'userEmail': userEmail,
-            'groupId': groupId,
-            'targetUserId': targetUserId,
-            'count': count,
-            'error': e.toString(),
-          },
-        );
-        final resolvedMembers = await _applyResolvedStrichCount(
-          userEmail,
-          groupId,
-          targetUserId,
-          count,
-        );
-        final effectiveMembers = await _applyPendingOperationsOverlay(
-          userEmail,
-          groupId,
-          resolvedMembers,
-        );
-        await saveGroupMembers(userEmail, groupId, effectiveMembers);
-        return effectiveMembers;
-      }
-    }
-
-    return _applyResolvedStrichCount(userEmail, groupId, targetUserId, count);
-  }
-
-  static Future<GroupSettlementResult> _syncSettlementOperation(
-    PendingSyncOperation operation,
-  ) {
-    if (operation.operationType ==
-        PendingSyncOperation.settleGroupMemberMoney) {
-      return GroupSettlementApiService().settleMoney(
-        operation.groupId,
-        _targetUserId(operation),
-        _moneyAmount(operation),
-      );
-    }
-
-    if (operation.operationType ==
-        PendingSyncOperation.settleGroupMemberStriche) {
-      return GroupSettlementApiService().settleStriche(
-        operation.groupId,
-        _targetUserId(operation),
-        _intAmount(operation),
-      );
-    }
-
-    throw UnsupportedError(
-      'Settlement-Operation ${operation.operationType} wird nicht unterstützt',
+    final pending = await OfflineStrichService.getPendingSum(
+      userEmail,
+      groupId,
+      targetUserId: targetUserId,
+    );
+    return _applyResolvedStrichCount(
+      userEmail,
+      groupId,
+      targetUserId,
+      count + pending,
     );
   }
 
-  static Future<CounterIncrementResult> _syncCounterIncrementOperation(
+  static Future<void> _syncMemberLedgerAction(
+    String userEmail,
     PendingSyncOperation operation,
   ) async {
-    return GroupCounterApiService().incrementGroupMemberCounter(
-      operation.groupId,
-      _targetUserId(operation),
-      _intAmount(operation),
+    if (operation.payload['ledgerProtocol'] != 1) {
+      throw GroupCounterApiException(
+        'Buchung vor dem Update: Bitte den Saldo pruefen und bei Bedarf erneut buchen.',
+        statusCode: 409,
+      );
+    }
+    final claimed = await PendingSyncQueueService.claimReadyOperations(
+      userEmail,
+      [operation.id],
+    );
+    if (claimed.isEmpty) return;
+    final response = (await GroupCounterApiService().syncEvents([operation]))
+        .single;
+    if (response['status'] == 'failed') {
+      throw GroupCounterApiException(
+        response['error']?.toString() ??
+            'Buchung konnte nicht synchronisiert werden',
+        statusCode: response['statusCode'] as int?,
+      );
+    }
+
+    final groupId = operation.groupId;
+    final targetUserId = _targetUserId(operation);
+    final delta = Map<String, dynamic>.from(
+      response['serverStateDelta'] as Map,
+    );
+    var count = delta['count'] as int;
+    if (response['status'] == 'duplicate') {
+      final members = await GroupApiService()
+          .fetchGroupMembers(groupId)
+          .timeout(_requestTimeout);
+      final target = members.where((member) => member.userId == targetUserId);
+      if (target.isNotEmpty) count = target.first.strichCount;
+    }
+    if (_isCounterIncrementOperation(operation)) {
+      final increment = CounterIncrementResult.fromJson(delta);
+      await OfflineStrichService.saveConfirmedIncrement(
+        userEmail,
+        ConfirmedCounterIncrement(
+          localOperationId: operation.id,
+          groupId: groupId,
+          amount: _intAmount(operation),
+          incrementRequestId: increment.incrementRequestId,
+          undoExpiresAt: increment.undoExpiresAt,
+          targetUserId: targetUserId,
+          targetUsername: _targetUsername(operation),
+          affectsCurrentUser: _affectsCurrentUser(operation),
+        ),
+      );
+    }
+
+    await _ackMemberLedgerCount(userEmail, operation, count);
+  }
+
+  static Future<void> _ackMemberLedgerCount(
+    String userEmail,
+    PendingSyncOperation operation,
+    int count,
+  ) async {
+    final groupId = operation.groupId;
+    final targetUserId = _targetUserId(operation);
+    if (_affectsCurrentUser(operation)) {
+      await PendingSyncQueueService.recordCounter(
+        userEmail,
+        groupId,
+        count,
+        acknowledgedIds: [operation.id],
+      );
+    } else {
+      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
+    }
+    await _membersAfterSuccessfulCounterIncrement(
+      userEmail,
+      groupId,
+      targetUserId,
+      count,
     );
   }
 
@@ -1485,10 +1068,16 @@ class OfflineGroupUsersService {
           'operations': SyncDebugService.summarizeOperations(operations),
         },
       );
-      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
+      await PendingSyncQueueService.replaceOperation(
+        userEmail,
+        operation.copyWith(
+          status: 'failed',
+          error: 'Die ursprüngliche Buchung wurde nicht bestätigt',
+        ),
+      );
       return _GroupUsersUndoSyncResult(
         await PendingSyncQueueService.getOperations(userEmail),
-        true,
+        false,
       );
     }
 
@@ -1510,7 +1099,13 @@ class OfflineGroupUsersService {
         operation.groupId,
         localOperationId,
       );
-      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
+      await PendingSyncQueueService.replaceOperation(
+        userEmail,
+        operation.copyWith(
+          status: 'failed',
+          error: 'Undo-Zeitfenster abgelaufen',
+        ),
+      );
       try {
         await refreshGroupMembers(userEmail, operation.groupId);
       } catch (_) {}
@@ -1521,34 +1116,20 @@ class OfflineGroupUsersService {
     }
 
     try {
-      final undo = await GroupCounterApiService().undoCounterIncrement(
-        operation.groupId,
-        confirmed.incrementRequestId,
+      final claimed = await PendingSyncQueueService.claimReadyOperations(
+        userEmail,
+        [operation.id],
       );
-      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
+      if (claimed.isEmpty) return _GroupUsersUndoSyncResult(operations, true);
+      final undo = await GroupCounterApiService()
+          .undoCounterIncrement(operation.groupId, confirmed.incrementRequestId)
+          .timeout(_requestTimeout);
+      await _ackMemberLedgerCount(userEmail, operation, undo.count);
       await OfflineStrichService.removeConfirmedIncrement(
         userEmail,
         operation.groupId,
         localOperationId,
       );
-      final updatedMembers = await _membersAfterSuccessfulCounterIncrement(
-        userEmail,
-        operation.groupId,
-        _targetUserId(operation),
-        undo.count,
-      );
-      final effectiveCount = _resolvedCountFromMembers(
-        updatedMembers,
-        _targetUserId(operation),
-        fallbackCount: undo.count,
-      );
-      if (_affectsCurrentUser(operation) && effectiveCount != null) {
-        await OfflineStrichService.saveLastOnlineCounter(
-          userEmail,
-          operation.groupId,
-          effectiveCount,
-        );
-      }
       SyncDebugService.log(
         'OfflineGroupUsersService',
         'member counter undo synced',
@@ -1586,9 +1167,13 @@ class OfflineGroupUsersService {
           operation.groupId,
           localOperationId,
         );
-        await PendingSyncQueueService.removeOperations(userEmail, [
-          operation.id,
-        ]);
+        await PendingSyncQueueService.replaceOperation(
+          userEmail,
+          operation.copyWith(
+            status: 'failed',
+            error: _friendlyCounterUndoError(e),
+          ),
+        );
         try {
           await refreshGroupMembers(userEmail, operation.groupId);
         } catch (_) {}
@@ -1618,95 +1203,37 @@ class OfflineGroupUsersService {
     }
   }
 
-  static Future<List<PendingSyncOperation>>
-  _removeLocallyUndonePendingCounterIncrements(
-    String userEmail,
-    List<PendingSyncOperation> operations, {
-    int? groupId,
-  }) async {
-    final undoOperationsByLocalId = <String, List<PendingSyncOperation>>{};
+  static List<GroupMember> _applyLedgerDeltas(
+    List<GroupMember> members,
+    List<PendingSyncOperation> operations,
+    int groupId, {
+    int direction = 1,
+  }) {
     for (final operation in operations) {
-      if (operation.domain != PendingSyncOperation.domainGroupUsers ||
-          operation.operationType !=
-              PendingSyncOperation.undoGroupMemberCounterIncrement) {
-        continue;
-      }
-      if (groupId != null && operation.groupId != groupId) {
-        continue;
-      }
-
-      final localOperationId = _localOperationId(operation);
-      if (localOperationId == null || localOperationId.isEmpty) {
-        continue;
-      }
-
-      undoOperationsByLocalId
-          .putIfAbsent(localOperationId, () => [])
-          .add(operation);
-    }
-
-    if (undoOperationsByLocalId.isEmpty) {
-      return operations;
-    }
-
-    final idsToRemove = <String>{};
-    for (final operation in operations) {
-      if (operation.domain != PendingSyncOperation.domainGroupUsers ||
-          operation.operationType !=
-              PendingSyncOperation.incrementGroupMemberCounter) {
-        continue;
-      }
-      if (groupId != null && operation.groupId != groupId) {
-        continue;
-      }
-
-      final matchingUndoOperations = undoOperationsByLocalId[operation.id];
-      if (matchingUndoOperations == null || matchingUndoOperations.isEmpty) {
-        continue;
-      }
-
-      final confirmed = await OfflineStrichService.getConfirmedIncrement(
-        userEmail,
-        operation.id,
-        groupId: operation.groupId,
-      );
-      idsToRemove.add(operation.id);
-      if (confirmed == null) {
-        idsToRemove.addAll(matchingUndoOperations.map((entry) => entry.id));
+      if (operation.groupId == groupId &&
+          operation.status != 'failed' &&
+          operation.payload['ledgerProtocol'] == 1 &&
+          _changesMemberStrichCount(operation)) {
+        members = _applySettlementDeltaToMembers(
+          members,
+          _targetUserId(operation),
+          direction * _localStrichDelta(operation),
+        );
       }
     }
-
-    if (idsToRemove.isEmpty) {
-      return operations;
-    }
-
-    await PendingSyncQueueService.removeOperations(userEmail, idsToRemove);
-    return PendingSyncQueueService.getOperations(userEmail);
+    return members;
   }
 
-  static Future<List<GroupMember>> _restoreMembersAfterPermanentFailure(
-    String userEmail,
-    int groupId,
-    List<GroupMember> fallbackMembers,
-  ) async {
-    try {
-      return await refreshGroupMembers(userEmail, groupId);
-    } catch (_) {
-      await saveGroupMembers(userEmail, groupId, fallbackMembers);
-      return fallbackMembers;
-    }
-  }
-
-  static Future<List<GroupMember>> _applyPendingOperationsOverlay(
-    String userEmail,
+  static List<GroupMember> _applyOperationsOverlay(
+    List<PendingSyncOperation> operations,
     int groupId,
     List<GroupMember> backendMembers,
-  ) async {
-    final operations = await PendingSyncQueueService.getOperations(userEmail);
+  ) {
     var effectiveMembers = List<GroupMember>.from(backendMembers);
 
     for (final operation in operations) {
       if (operation.domain != PendingSyncOperation.domainGroupUsers ||
+          operation.status == 'failed' ||
           operation.groupId != groupId) {
         continue;
       }
@@ -1916,19 +1443,6 @@ class OfflineGroupUsersService {
     return int.tryParse(rawValue.toString()) ?? 0;
   }
 
-  static double _moneyAmount(PendingSyncOperation operation) {
-    final rawValue = operation.payload['amount'];
-    if (rawValue is double) {
-      return rawValue;
-    }
-
-    if (rawValue is num) {
-      return rawValue.toDouble();
-    }
-
-    return double.parse(rawValue.toString());
-  }
-
   static int _intAmount(PendingSyncOperation operation) {
     final rawValue = operation.payload['amount'];
     if (rawValue is int) {
@@ -1993,32 +1507,6 @@ class OfflineGroupUsersService {
     return operation.payload['affectsCurrentUser'] == true;
   }
 
-  static int? _resolvedCountForMembers(
-    List<GroupMember> members,
-    int targetUserId,
-    GroupSettlementResult settlement,
-  ) {
-    return _resolvedCountFromMembers(
-      members,
-      targetUserId,
-      fallbackCount: settlement.resolvedStrichCount,
-    );
-  }
-
-  static int? _resolvedCountFromMembers(
-    List<GroupMember> members,
-    int targetUserId, {
-    int? fallbackCount,
-  }) {
-    for (final member in members) {
-      if (member.userId == targetUserId) {
-        return member.strichCount;
-      }
-    }
-
-    return fallbackCount;
-  }
-
   static bool _isCounterIncrementOperation(PendingSyncOperation operation) {
     return operation.operationType ==
         PendingSyncOperation.incrementGroupMemberCounter;
@@ -2030,10 +1518,13 @@ class OfflineGroupUsersService {
   }
 
   static bool _changesMemberStrichCount(PendingSyncOperation operation) {
-    return _isCounterIncrementOperation(operation) ||
-        _isCounterUndoOperation(operation) ||
-        _isSettlementOperation(operation);
+    return _isMemberLedgerAction(operation) ||
+        _isCounterUndoOperation(operation);
   }
+
+  static bool _isMemberLedgerAction(PendingSyncOperation operation) =>
+      _isCounterIncrementOperation(operation) ||
+      _isSettlementOperation(operation);
 
   static bool _isSettlementOperation(PendingSyncOperation operation) {
     return operation.operationType ==
@@ -2043,7 +1534,7 @@ class OfflineGroupUsersService {
   }
 
   static bool _isPermanentFailure(int? statusCode) {
-    return statusCode != null && statusCode >= 400 && statusCode < 500;
+    return const [400, 403, 404, 409, 410, 422].contains(statusCode);
   }
 
   static DateTime _undoExpiresAt(
@@ -2124,43 +1615,6 @@ class OfflineGroupUsersService {
         return message.isNotEmpty
             ? message
             : 'Mitglied konnte nicht entfernt werden';
-    }
-  }
-
-  static String _friendlySettlementError(
-    GroupSettlementApiException exception, {
-    required String operationType,
-    required String fallbackMessage,
-  }) {
-    switch (exception.statusCode) {
-      case 400:
-        return operationType == PendingSyncOperation.settleGroupMemberMoney
-            ? 'Ungültiger Betrag'
-            : 'Ungültige Anzahl';
-      case 403:
-        return 'Keine Berechtigung';
-      case 404:
-        return 'Mitglied oder Gruppe nicht gefunden';
-      default:
-        final message = exception.message.trim();
-        return message.isNotEmpty ? message : fallbackMessage;
-    }
-  }
-
-  static String _friendlyCounterIncrementError(
-    GroupCounterApiException exception, {
-    required String fallbackMessage,
-  }) {
-    switch (exception.statusCode) {
-      case 400:
-        return 'Ungültige Anzahl';
-      case 403:
-        return 'Keine Berechtigung';
-      case 404:
-        return 'Mitglied oder Gruppe nicht gefunden';
-      default:
-        final message = exception.message.trim();
-        return message.isNotEmpty ? message : fallbackMessage;
     }
   }
 

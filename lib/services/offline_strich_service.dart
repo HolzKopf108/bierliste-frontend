@@ -253,57 +253,10 @@ class OfflineStrichService {
       );
       await PendingSyncQueueService.addOperation(undoOperation);
 
-      final isOnline = await ConnectivityService.isOnline();
-      if (!isOnline || isSyncing) {
-        return OfflineCounterActionResult(
-          count: await _effectiveOwnCounterCount(userEmail, groupId),
-          hasPendingSync: true,
-        );
-      }
-
-      try {
-        final response = await GroupCounterApiService().undoCounterIncrement(
-          groupId,
-          confirmed.incrementRequestId,
-        );
-        await PendingSyncQueueService.removeOperations(userEmail, [
-          undoOperation.id,
-        ]);
-        await removeConfirmedIncrement(userEmail, groupId, localOperationId);
-        await saveLastOnlineCounter(userEmail, groupId, response.count);
-        return OfflineCounterActionResult(
-          count: await _effectiveOwnCounterCount(userEmail, groupId),
-          hasPendingSync: await PendingSyncQueueService.hasPendingOperations(
-            userEmail,
-          ),
-        );
-      } on UnauthorizedException {
-        rethrow;
-      } on GroupCounterApiException catch (e) {
-        if (_isPermanentFailure(e.statusCode)) {
-          await PendingSyncQueueService.removeOperations(userEmail, [
-            undoOperation.id,
-          ]);
-          await removeConfirmedIncrement(userEmail, groupId, localOperationId);
-          return OfflineCounterActionResult(
-            count: await _effectiveOwnCounterCount(userEmail, groupId),
-            hasPendingSync: await PendingSyncQueueService.hasPendingOperations(
-              userEmail,
-            ),
-            errorMessage: _friendlyUndoError(e),
-          );
-        }
-
-        return OfflineCounterActionResult(
-          count: await _effectiveOwnCounterCount(userEmail, groupId),
-          hasPendingSync: true,
-        );
-      } catch (_) {
-        return OfflineCounterActionResult(
-          count: await _effectiveOwnCounterCount(userEmail, groupId),
-          hasPendingSync: true,
-        );
-      }
+      return OfflineCounterActionResult(
+        count: await _effectiveOwnCounterCount(userEmail, groupId),
+        hasPendingSync: true,
+      );
     }
 
     final originalOperation = allOperations
@@ -511,12 +464,11 @@ class OfflineStrichService {
     }
     batch = batch.where((operation) => !expired.contains(operation)).toList();
     if (batch.isEmpty) return false;
-    for (final operation in batch) {
-      await PendingSyncQueueService.replaceOperation(
-        userEmail,
-        operation.copyWith(status: 'syncing'),
-      );
-    }
+    batch = await PendingSyncQueueService.claimReadyOperations(
+      userEmail,
+      batch.map((operation) => operation.id),
+    );
+    if (batch.isEmpty) return expired.isEmpty;
     try {
       final results = await GroupCounterApiService().syncEvents(batch);
       var successful = true;
@@ -821,17 +773,25 @@ class OfflineStrichService {
     }
 
     try {
-      final response = await GroupCounterApiService().undoCounterIncrement(
-        operation.groupId,
-        confirmed.incrementRequestId,
+      final claimed = await PendingSyncQueueService.claimReadyOperations(
+        userEmail,
+        [operation.id],
       );
-      await saveLastOnlineCounter(userEmail, operation.groupId, response.count);
+      if (claimed.isEmpty) return _UndoSyncResult(operations, true);
+      final response = await GroupCounterApiService()
+          .undoCounterIncrement(operation.groupId, confirmed.incrementRequestId)
+          .timeout(ConnectivityService.interactiveTimeout);
+      await PendingSyncQueueService.recordCounter(
+        userEmail,
+        operation.groupId,
+        response.count,
+        acknowledgedIds: [operation.id],
+      );
       await removeConfirmedIncrement(
         userEmail,
         operation.groupId,
         localOperationId,
       );
-      await PendingSyncQueueService.removeOperations(userEmail, [operation.id]);
       return _UndoSyncResult(
         await PendingSyncQueueService.getOperations(userEmail),
         true,
@@ -845,9 +805,10 @@ class OfflineStrichService {
           operation.groupId,
           localOperationId,
         );
-        await PendingSyncQueueService.removeOperations(userEmail, [
-          operation.id,
-        ]);
+        await PendingSyncQueueService.replaceOperation(
+          userEmail,
+          operation.copyWith(status: 'failed', error: _friendlyUndoError(e)),
+        );
         return _UndoSyncResult(
           await PendingSyncQueueService.getOperations(userEmail),
           false,

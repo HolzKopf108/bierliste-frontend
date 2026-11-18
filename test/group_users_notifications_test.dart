@@ -31,7 +31,7 @@ void main() {
     ConnectivityService.testIsDeviceOnline = null;
     ConnectivityService.testIsServerOnline = null;
     GroupApiService.testFetchGroupMembers = null;
-    GroupCounterApiService.testIncrementGroupMemberCounter = null;
+    GroupCounterApiService.testSyncEvents = null;
     await Hive.close();
   }
 
@@ -325,15 +325,26 @@ void main() {
         );
         await saveMembers(tester, [member]);
         final calls = <(int, int, int)>[];
-        GroupCounterApiService.testIncrementGroupMemberCounter =
-            (group, user, amount) async {
-              calls.add((group, user, amount));
-              return CounterIncrementResult(
-                count: 105,
-                incrementRequestId: 42,
-                undoExpiresAt: DateTime.now().add(const Duration(seconds: 30)),
-              );
-            };
+        GroupCounterApiService.testSyncEvents = (operations) async {
+          final operation = operations.single;
+          calls.add((
+            operation.groupId,
+            operation.payload['targetUserId'] as int,
+            operation.payload['amount'] as int,
+          ));
+          final counter = CounterIncrementResult(
+            count: 105,
+            incrementRequestId: 42,
+            undoExpiresAt: DateTime.now().add(const Duration(seconds: 30)),
+          );
+          return [
+            {
+              'clientEventId': operation.clientEventId,
+              'status': 'applied',
+              'serverStateDelta': counter.toJson(),
+            },
+          ];
+        };
         final result = await tester.runAsync(
           () => OfflineGroupUsersService.incrementMemberCounter(
             'max@example.com',
@@ -344,7 +355,18 @@ void main() {
           ),
         );
         expect(result!.errorMessage, isNull);
-        expect(result.hasPendingSync, !online);
+        expect(result.hasPendingSync, isTrue);
+        expect(calls, isEmpty);
+        if (online) {
+          expect(
+            await tester.runAsync(
+              () => OfflineGroupUsersService.syncPendingOperations(
+                'max@example.com',
+              ),
+            ),
+            isTrue,
+          );
+        }
         expect(calls, online ? [(5, 2, 100)] : isEmpty);
         expect(result.members.single.strichCount, 105);
         expect(result.members.single.outstandingAmount, isNull);

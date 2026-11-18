@@ -39,8 +39,10 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Timer? _monitorTimer;
+  Timer? _retryTimer;
   Future<bool> Function()? _syncHandler;
   Future<bool>? _syncInFlight;
+  bool _syncRequestedWhileRunning = false;
 
   bool get isAppOnline => _actualOnline;
   bool get isServerOnline => _actualOnline;
@@ -76,6 +78,10 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> markPendingSync() async {
     _setHasPendingSync(true);
+    if (_syncInFlight != null) {
+      _syncRequestedWhileRunning = true;
+      return;
+    }
     unawaited(requestSync(refreshPendingStatus: false));
   }
 
@@ -90,7 +96,31 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
     _hasPendingSync = operations.any(
       (operation) => operation.status != 'failed',
     );
+    _scheduleNextRetry();
     notifyListeners();
+  }
+
+  void _scheduleNextRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    if (!_foreground) return;
+
+    final now = DateTime.now().toUtc();
+    DateTime? nextRetry;
+    for (final operation in _operations) {
+      final attempt = operation.nextAttemptAt;
+      if (operation.status != 'failed' &&
+          attempt != null &&
+          attempt.isAfter(now) &&
+          (nextRetry == null || attempt.isBefore(nextRetry))) {
+        nextRetry = attempt;
+      }
+    }
+    if (nextRetry != null) {
+      _retryTimer = Timer(nextRetry.difference(now), () {
+        unawaited(requestSync());
+      });
+    }
   }
 
   Future<bool> requestSync({bool refreshPendingStatus = true}) async {
@@ -133,7 +163,7 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
         'sync skipped because only delayed retries remain',
         details: {'userEmail': userEmail},
       );
-      return true;
+      return false;
     }
 
     return _performSync();
@@ -151,6 +181,8 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
   void stopMonitoring() {
     _monitorTimer?.cancel();
     _monitorTimer = null;
+    _retryTimer?.cancel();
+    _retryTimer = null;
   }
 
   Future<void> forceCheck() async {
@@ -234,8 +266,9 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
           'actualOnline': _actualOnline,
         },
       );
-      completer.complete(success);
-      return success;
+      final completed = success && !_hasPendingSync;
+      completer.complete(completed);
+      return completed;
     } catch (_) {
       await refreshPendingSyncStatus();
       SyncDebugService.log(
@@ -251,6 +284,10 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
     } finally {
       _syncInFlight = null;
       _setIsSyncing(false);
+      if (_syncRequestedWhileRunning) {
+        _syncRequestedWhileRunning = false;
+        unawaited(requestSync());
+      }
     }
   }
 

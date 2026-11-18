@@ -337,8 +337,10 @@ class PendingSyncQueueService {
     final counters = Map<String, dynamic>.from(
       raw is Map ? raw['counters'] ?? {} : {},
     );
-    counters['$groupId'] = count;
     final ids = acknowledgedIds.toSet();
+    if (counters['$groupId'] == count && ids.isEmpty) return;
+
+    counters['$groupId'] = count;
     final operations = currentOperations.where(
       (operation) => !ids.contains(operation.id),
     );

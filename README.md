@@ -10,6 +10,11 @@ Schulden. Diese Anzeigevorzeichen sind bewusst umgekehrt zum serverseitigen Stri
 `outstandingAmount` ist nur eine offene Forderung; Guthaben wird aus Strichen und
 Gruppenpreis berechnet. Ohne bekannten Preis wird nur der Strichsaldo angezeigt.
 
+Gruppenhauptmenue, Gruppenuebersicht und Mitgliederliste laden beim Oeffnen
+und beim Wiederanzeigen nach. Das sichtbare Gruppenhauptmenue fragt den eigenen
+Strichzaehler im Vordergrund zusaetzlich alle 30 Sekunden ab. Beim Aktualisieren
+bleiben der bisherige Stand und offline vorgemerkte Striche sichtbar.
+
 Die Frontend-Unterissues #73 bis #81 zu Backend-Epic #12 sind umgesetzt. Eigene
 Striche werden pro Benutzer und Gruppe dauerhaft als Events gespeichert und ueber
 die idempotente Batch-API synchronisiert. Status und Sync-Probleme sind im UI sichtbar.

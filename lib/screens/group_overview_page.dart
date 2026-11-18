@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bierliste/utils/navigation_helper.dart';
 import 'package:bierliste/widgets/toast.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +12,7 @@ import '../widgets/sync_status_indicator.dart';
 import '../routes/app_routes.dart';
 import '../services/group_api_service.dart';
 import '../services/http_service.dart';
+import '../utils/visible_page_refresh.dart';
 
 class GroupOverviewPage extends StatefulWidget {
   final int? previousGroupId;
@@ -25,7 +28,8 @@ class GroupOverviewPage extends StatefulWidget {
   State<GroupOverviewPage> createState() => _GroupOverviewPageState();
 }
 
-class _GroupOverviewPageState extends State<GroupOverviewPage> {
+class _GroupOverviewPageState extends State<GroupOverviewPage>
+    with VisiblePageRefresh<GroupOverviewPage> {
   late final GroupApiService _groupApiService;
   final List<Group> _groups = [];
   int? _favoriteGroupId;
@@ -35,6 +39,7 @@ class _GroupOverviewPageState extends State<GroupOverviewPage> {
   bool _isLoading = true;
   bool _isCreating = false;
   String? _loadErrorMessage;
+  Future<void>? _groupsRequest;
 
   @override
   void initState() {
@@ -46,6 +51,7 @@ class _GroupOverviewPageState extends State<GroupOverviewPage> {
 
   Future<void> _initialize() async {
     _prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     _favoriteGroupId = _prefs.getInt('favoriteGroupId');
     setState(() {
       _prefsLoaded = true;
@@ -53,14 +59,30 @@ class _GroupOverviewPageState extends State<GroupOverviewPage> {
     await _loadGroups();
   }
 
-  Future<void> _loadGroups() async {
-    setState(() {
-      _isLoading = true;
-      _loadErrorMessage = null;
-    });
+  @override
+  void refreshVisiblePage() {
+    if (_prefsLoaded && !_isCreating) {
+      unawaited(_loadGroups(showLoading: false));
+    }
+  }
+
+  Future<void> _loadGroups({bool showLoading = true}) {
+    return _groupsRequest ??= _fetchGroups(showLoading: showLoading)
+        .whenComplete(() => _groupsRequest = null);
+  }
+
+  Future<void> _fetchGroups({required bool showLoading}) async {
+    if (showLoading) {
+      setState(() {
+        _isLoading = true;
+        _loadErrorMessage = null;
+      });
+    }
 
     try {
-      final groups = await _groupApiService.listGroups();
+      final groups = await _groupApiService.listGroups().timeout(
+        const Duration(seconds: 8),
+      );
       if (!mounted) return;
 
       setState(() {
@@ -77,14 +99,14 @@ class _GroupOverviewPageState extends State<GroupOverviewPage> {
         _isLoading = false;
       });
     } on GroupApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || (!showLoading && _groups.isNotEmpty)) return;
       setState(() {
         _groups.clear();
         _isLoading = false;
         _loadErrorMessage = e.message;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || (!showLoading && _groups.isNotEmpty)) return;
       setState(() {
         _groups.clear();
         _isLoading = false;
@@ -163,6 +185,7 @@ class _GroupOverviewPageState extends State<GroupOverviewPage> {
 
     try {
       await _groupApiService.createGroup(groupName);
+      await _groupsRequest;
       if (!mounted) return;
 
       await _loadGroups();
@@ -292,7 +315,7 @@ class _GroupOverviewPageState extends State<GroupOverviewPage> {
               ),
             )
           : RefreshIndicator(
-              onRefresh: _loadGroups,
+              onRefresh: () => _loadGroups(showLoading: false),
               child: ImplicitlyAnimatedList<Group>(
                 padding: const EdgeInsets.all(16.0),
                 items: sortedGroups,

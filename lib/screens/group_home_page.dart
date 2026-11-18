@@ -21,6 +21,7 @@ import '../widgets/toast.dart';
 import '../widgets/sync_status_indicator.dart';
 import '../providers/auth_provider.dart';
 import '../utils/navigation_helper.dart';
+import '../utils/visible_page_refresh.dart';
 
 enum _StrichSubmitResult { failed, savedPending }
 
@@ -35,7 +36,7 @@ class GroupHomePage extends StatefulWidget {
 }
 
 class _GroupHomePageState extends State<GroupHomePage>
-    with WidgetsBindingObserver {
+    with VisiblePageRefresh<GroupHomePage> {
   final GroupCounterApiService _groupCounterApiService =
       GroupCounterApiService();
   final GroupNotificationApiService _groupNotificationApiService =
@@ -54,11 +55,11 @@ class _GroupHomePageState extends State<GroupHomePage>
   StreamSubscription<int>? _incomingGroupNotificationSubscription;
   bool _wasOnline = false;
   bool _wasSyncing = false;
+  Future<void>? _counterRequest;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _groupName = widget.groupName?.trim();
     _listenToIncomingGroupNotifications();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -90,19 +91,32 @@ class _GroupHomePageState extends State<GroupHomePage>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _syncProvider?.removeListener(_handleSyncProviderChanged);
     _incomingGroupNotificationSubscription?.cancel();
     super.dispose();
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed || !mounted) {
-      return;
-    }
+  Duration get visibleRefreshInterval => const Duration(seconds: 30);
 
+  @override
+  void refreshVisiblePage() {
+    unawaited(_refreshCounterAfterCurrentRequest());
+    unawaited(_loadGroupRole(forceRefresh: true));
+    unawaited(_loadGroupSettings());
     unawaited(_loadPendingNotifications());
+  }
+
+  Future<void> _refreshCounterAfterCurrentRequest() async {
+    await _counterRequest;
+    if (mounted && isPageVisible) refreshVisiblePagePeriodically();
+  }
+
+  @override
+  void refreshVisiblePagePeriodically() {
+    if (!_isSubmitting) {
+      unawaited(_loadCounter(showLoading: false, triggerSync: false));
+    }
   }
 
   Future<void> _loadGroupRole({bool forceRefresh = false}) async {
@@ -143,8 +157,8 @@ class _GroupHomePageState extends State<GroupHomePage>
     _wasOnline = isOnline;
     _wasSyncing = isSyncing;
 
-    if (shouldReload && mounted && !_isLoading && !_isSubmitting) {
-      _loadCounter(showLoading: false, triggerSync: false);
+    if (shouldReload && mounted && isPageVisible && !_isLoading) {
+      refreshVisiblePagePeriodically();
       unawaited(_loadGroupSettings());
       unawaited(_loadPendingNotifications());
     }
@@ -153,6 +167,16 @@ class _GroupHomePageState extends State<GroupHomePage>
   Future<void> _loadCounter({
     bool showLoading = true,
     bool triggerSync = true,
+  }) {
+    return _counterRequest ??= _fetchCounter(
+      showLoading: showLoading,
+      triggerSync: triggerSync,
+    ).whenComplete(() => _counterRequest = null);
+  }
+
+  Future<void> _fetchCounter({
+    required bool showLoading,
+    required bool triggerSync,
   }) async {
     final authProvider = context.read<AuthProvider>();
     final syncProvider = context.read<SyncProvider>();
@@ -163,8 +187,6 @@ class _GroupHomePageState extends State<GroupHomePage>
         _isLoading = true;
         _loadErrorMessage = null;
       });
-    } else {
-      _loadErrorMessage = null;
     }
 
     if (userEmail == null) {
@@ -182,9 +204,9 @@ class _GroupHomePageState extends State<GroupHomePage>
       }
 
       final revision = PendingSyncQueueService.revision(userEmail);
-      final counter = await _groupCounterApiService.fetchMyGroupCounter(
-        widget.groupId,
-      );
+      final counter = await _groupCounterApiService
+          .fetchMyGroupCounter(widget.groupId)
+          .timeout(const Duration(seconds: 8));
       await OfflineStrichService.saveLastOnlineCounter(
         userEmail,
         widget.groupId,
@@ -696,15 +718,8 @@ class _GroupHomePageState extends State<GroupHomePage>
     );
   }
 
-  Future<void> _openGroupSettings() async {
-    await Navigator.pushNamed(
-      context,
-      '/groupSettings',
-      arguments: widget.groupId,
-    );
-    if (!mounted) return;
-    await _loadCounter(showLoading: false);
-    await _loadGroupSettings();
+  void _openGroupSettings() {
+    Navigator.pushNamed(context, '/groupSettings', arguments: widget.groupId);
   }
 
   Future<void> _handlePendingSyncTap(SyncProvider syncProvider) async {
@@ -930,17 +945,7 @@ class _GroupHomePageState extends State<GroupHomePage>
         leading: IconButton(
           icon: const Icon(Icons.group),
           onPressed: () {
-            Navigator.pushNamed(
-              context,
-              '/groups',
-              arguments: widget.groupId,
-            ).then((_) {
-              if (!mounted) {
-                return;
-              }
-
-              unawaited(_loadPendingNotifications());
-            });
+            Navigator.pushNamed(context, '/groups', arguments: widget.groupId);
           },
         ),
         actions: [
@@ -1036,14 +1041,7 @@ class _GroupHomePageState extends State<GroupHomePage>
                           widget.groupId,
                           groupName: _groupNameForArgs(),
                         ),
-                      ).then((_) async {
-                        if (!mounted) {
-                          return;
-                        }
-
-                        await _loadCounter(showLoading: false);
-                        await _loadGroupSettings();
-                      });
+                      );
                     },
                   ),
                   ListTile(

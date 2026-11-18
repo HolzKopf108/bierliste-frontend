@@ -19,6 +19,7 @@ import '../services/http_service.dart';
 import '../services/offline_group_settings_service.dart';
 import '../services/offline_group_users_service.dart';
 import '../utils/money_input_formatter.dart';
+import '../utils/visible_page_refresh.dart';
 import '../widgets/toast.dart';
 
 enum SortOption { alphabet, strichCount }
@@ -43,7 +44,8 @@ class GroupUsersPage extends StatefulWidget {
   State<GroupUsersPage> createState() => _GroupUsersPageState();
 }
 
-class _GroupUsersPageState extends State<GroupUsersPage> {
+class _GroupUsersPageState extends State<GroupUsersPage>
+    with VisiblePageRefresh<GroupUsersPage> {
   static const Duration _quickBookCooldown = Duration(milliseconds: 700);
   static const Duration _quickBookAnimationDuration = Duration(
     milliseconds: 160,
@@ -59,6 +61,7 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
   SyncProvider? _syncProvider;
   bool _wasOnline = false;
   bool _wasSyncing = false;
+  bool _isRefreshingVisibleData = false;
   final Map<int, DateTime> _quickBookCooldownsByUserId = {};
   final Map<int, Timer> _quickBookCooldownTimersByUserId = {};
   final Set<int> _animatedQuickBookUserIds = <int>{};
@@ -92,6 +95,27 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
     _clearQuickBookCooldowns();
     _clearQuickBookAnimations();
     super.dispose();
+  }
+
+  @override
+  void refreshVisiblePage() => unawaited(_refreshMembersAndSettings());
+
+  Future<void> _refreshMembersAndSettings() async {
+    if (_isLoading ||
+        _updatingMemberUserId != null ||
+        _isRefreshingVisibleData) {
+      return;
+    }
+
+    _isRefreshingVisibleData = true;
+    try {
+      await Future.wait([
+        _loadMembers(showLoading: false),
+        _loadDisplaySettings(),
+      ]);
+    } finally {
+      _isRefreshingVisibleData = false;
+    }
   }
 
   Future<void> _loadMembers({bool showLoading = true}) async {
@@ -261,12 +285,8 @@ class _GroupUsersPageState extends State<GroupUsersPage> {
     _wasOnline = isOnline;
     _wasSyncing = isSyncing;
 
-    if (shouldReload &&
-        mounted &&
-        !_isLoading &&
-        _updatingMemberUserId == null) {
-      unawaited(_loadMembers(showLoading: false));
-      unawaited(_loadDisplaySettings());
+    if (shouldReload && mounted && isPageVisible) {
+      refreshVisiblePage();
     }
   }
 

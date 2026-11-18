@@ -41,10 +41,8 @@ class OfflineStrichService {
       );
     }
     final box = await _openBox();
-    await box.put(
-      _lastOnlineCounterKey(userEmail, groupId, targetUserId),
-      count,
-    );
+    final key = _lastOnlineCounterKey(userEmail, groupId, targetUserId);
+    if (box.get(key) != count) await box.put(key, count);
   }
 
   static Future<int> getLastOnlineCounter(

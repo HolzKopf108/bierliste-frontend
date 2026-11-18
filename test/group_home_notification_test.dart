@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:bierliste/models/group_counter.dart';
 import 'package:bierliste/models/group_member_notification.dart';
@@ -10,6 +12,8 @@ import 'package:bierliste/services/android_notification_service.dart';
 import 'package:bierliste/services/connectivity_service.dart';
 import 'package:bierliste/services/group_counter_api_service.dart';
 import 'package:bierliste/services/group_notification_api_service.dart';
+import 'package:bierliste/services/offline_strich_service.dart';
+import 'package:bierliste/utils/visible_page_refresh.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
@@ -88,6 +92,124 @@ void main() {
       await directory.delete(recursive: true);
     }
     tempDir = null;
+  });
+
+  testWidgets('group counter refreshes only while visible and on return', (
+    tester,
+  ) async {
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    for (final box in [
+      'pending_sync_queue',
+      'offline_striche',
+      'group_settings_cache',
+    ]) {
+      await Hive.openBox(box, bytes: Uint8List(0));
+    }
+    ConnectivityService.testIsOnline = () async => false;
+    GroupNotificationApiService.testFetchMyNotifications = (_) async => [];
+    var serverCount = 2;
+    final requestedGroupIds = <int>[];
+    var serverOffline = false;
+    Future<GroupCounter>? pendingResponse;
+    GroupCounterApiService.testFetchMyGroupCounter = (groupId) async {
+      requestedGroupIds.add(groupId);
+      if (serverOffline) throw TimeoutException('offline');
+      final response = pendingResponse;
+      if (response != null) return response;
+      return GroupCounter(count: serverCount);
+    };
+
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(
+            value: TestAuthProvider(userEmail: 'max@example.com'),
+          ),
+          ChangeNotifierProvider<GroupRoleProvider>.value(
+            value: TestGroupRoleProvider(),
+          ),
+          ChangeNotifierProvider<SyncProvider>.value(value: TestSyncProvider()),
+        ],
+        child: MaterialApp(
+          navigatorKey: navigatorKey,
+          navigatorObservers: [visiblePageRouteObserver],
+          home: const GroupHomePage(groupId: 5, groupName: 'Bierfreunde'),
+          routes: {
+            '/groups': (_) => const Scaffold(body: Text('Gruppenübersicht')),
+          },
+        ),
+      ),
+    );
+
+    Future<void> expectCounter(int count) async {
+      await tester.pump();
+      expect(find.text('$count Striche'), findsOneWidget);
+    }
+
+    await expectCounter(2);
+    expect(requestedGroupIds, [5]);
+
+    final pollResponse = Completer<GroupCounter>();
+    pendingResponse = pollResponse.future;
+    await tester.pump(const Duration(seconds: 29));
+    expect(find.text('2 Striche'), findsOneWidget);
+    expect(requestedGroupIds, [5]);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('2 Striche'), findsOneWidget);
+    expect(requestedGroupIds, [5, 5]);
+
+    pendingResponse = null;
+    pollResponse.complete(const GroupCounter(count: 3));
+    await expectCounter(3);
+
+    final delayedResponse = Completer<GroupCounter>();
+    pendingResponse = delayedResponse.future;
+    await tester.pump(const Duration(seconds: 30));
+    expect(requestedGroupIds, [5, 5, 5]);
+    await OfflineStrichService.addPendingOwnCounterIncrement(
+      'max@example.com',
+      5,
+      1,
+    );
+    pendingResponse = null;
+    delayedResponse.complete(const GroupCounter(count: 4));
+    await expectCounter(4);
+
+    await tester.tap(find.byIcon(Icons.group));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Gruppenübersicht'), findsOneWidget);
+    serverCount = 5;
+    await tester.pump(const Duration(minutes: 1));
+    expect(requestedGroupIds, hasLength(3));
+
+    navigatorKey.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await expectCounter(6);
+    expect(requestedGroupIds, hasLength(4));
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    serverCount = 6;
+    await tester.pump(const Duration(minutes: 1));
+    expect(requestedGroupIds, hasLength(4));
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await expectCounter(7);
+    expect(requestedGroupIds, hasLength(5));
+
+    serverOffline = true;
+    await tester.pump(const Duration(seconds: 30));
+    await expectCounter(7);
+    expect(requestedGroupIds, hasLength(6));
+    expect(requestedGroupIds, everyElement(5));
   });
 
   testWidgets('group home shows open notifications and confirms one entry', (

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bierliste/providers/user_provider.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+
 import 'providers/group_role_provider.dart';
 import 'providers/sync_provider.dart';
 import 'providers/theme_provider.dart';
@@ -13,6 +14,7 @@ import 'services/pending_sync_service.dart';
 import 'providers/auth_provider.dart';
 import 'main.dart';
 import 'config/app_theme.dart';
+import 'utils/visible_page_refresh.dart';
 
 class BierlisteApp extends StatefulWidget {
   const BierlisteApp({super.key});
@@ -135,6 +137,7 @@ class _BierlisteAppState extends State<BierlisteApp>
       title: 'Bierliste',
       debugShowCheckedModeBanner: false,
       navigatorKey: navigatorKey,
+      navigatorObservers: [visiblePageRouteObserver],
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: themeProvider.themeMode,

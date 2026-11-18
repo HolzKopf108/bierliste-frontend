@@ -6,7 +6,9 @@ import 'package:bierliste/models/group_invite.dart';
 import 'package:bierliste/models/group_member.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'connectivity_service.dart';
 import 'http_service.dart';
 
 class GroupApiException implements Exception {
@@ -23,6 +25,49 @@ class GroupApiService {
       '${AppConfig.apiBaseUrl}${AppConfig.apiVersion}/groups';
   String get _invitesBase =>
       '${AppConfig.apiBaseUrl}${AppConfig.apiVersion}/invites';
+
+  Future<List<Group>?> cachedGroups(String? userEmail) async {
+    if (userEmail == null) return null;
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('groupCatalog_$userEmail');
+    if (raw == null) return null;
+    try {
+      return (jsonDecode(raw) as List)
+          .map((entry) => Group.fromJson(entry as Map<String, dynamic>))
+          .toList();
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  Future<List<Group>> refreshGroupList(String? userEmail) async {
+    final groups = await listGroups().timeout(
+      ConnectivityService.interactiveTimeout,
+    );
+    if (userEmail != null) {
+      await _storeGroupList(userEmail, groups);
+    }
+    return groups;
+  }
+
+  Future<List<Group>?> forgetCachedGroup(String? userEmail, int groupId) async {
+    if (userEmail == null) return null;
+    final groups = await cachedGroups(userEmail);
+    if (groups == null) return null;
+    groups.removeWhere((group) => group.id == groupId);
+    await _storeGroupList(userEmail, groups);
+    return groups;
+  }
+
+  Future<void> _storeGroupList(String userEmail, List<Group> groups) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'groupCatalog_$userEmail',
+      jsonEncode(groups.map((group) => group.toJson()).toList()),
+    );
+  }
 
   Future<List<Group>> listGroups() async {
     try {

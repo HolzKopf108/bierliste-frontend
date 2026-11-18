@@ -1,7 +1,9 @@
 import 'dart:convert';
+
 import 'package:bierliste/services/user_settings_api_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:hive/hive.dart';
+
 import '../models/user_settings.dart';
 
 class UserSettingsService {
@@ -48,6 +50,9 @@ class UserSettingsService {
     return box.get(_key) ??
         await saveLokalSettings(settings.theme, settings.lastUpdated);
   }
+
+  static Future<UserSettings?> loadCached() async =>
+      (await _openBox()).get(_key);
 
   static Future<void> save(UserSettings settings) async {
     final box = await _openBox();

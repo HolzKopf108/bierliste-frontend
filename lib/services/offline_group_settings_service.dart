@@ -75,6 +75,7 @@ class OfflineGroupSettingsService {
   ) async {
     final groupSettings = await GroupSettingsApiService().fetchGroupSettings(
       groupId,
+      timeout: ConnectivityService.interactiveTimeout,
     );
     final effectiveSettings = await _applyPendingOverlay(
       userEmail,

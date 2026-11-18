@@ -3,6 +3,9 @@ import 'package:bierliste/services/user_api_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:hive/hive.dart';
 
+import 'connectivity_service.dart';
+import 'token_service.dart';
+
 class UserService {
   static const _boxName = 'user_box';
   static const _key = 'current_user';
@@ -64,25 +67,51 @@ class UserService {
     }
   }
 
+  static Future<User?> loadCached(String email) async {
+    final user = (await _openBox()).get(_key);
+    return user?.email.toLowerCase() == email.toLowerCase() ? user : null;
+  }
+
+  static Future<User?> fetchCurrent() async {
+    final email = await TokenService.getUserEmail();
+    if (email == null) return null;
+    final data = await UserApiService().getUser().timeout(
+      ConnectivityService.interactiveTimeout,
+    );
+    if (data == null ||
+        await TokenService.getUserEmail() != email ||
+        data['email']?.toString().toLowerCase() != email.toLowerCase()) {
+      return null;
+    }
+    final user = User(
+      email: data['email'],
+      username: data['username'],
+      lastUpdated: DateTime.parse(data['lastUpdated']),
+      googleUser: data['googleUser'],
+      userId: _readOptionalUserId(data),
+    );
+    await (await _openBox()).put(_key, user);
+    return user;
+  }
+
   static Future<void> updateUsername(String newUsername) async {
     final box = await _openBox();
     final user = box.get(_key);
-    if (user != null) {
-      final data = await UserApiService().updateUsername(
-        username: newUsername,
-        lastUpdated: DateTime.now(),
-        googleUser: user.googleUser,
-      );
-
-      if (data == null) {
-        return;
-      }
-
-      user.userId = _readOptionalUserId(data) ?? user.userId;
-      user.username = data['username'];
-      user.lastUpdated = DateTime.parse(data['lastUpdated']);
-      await user.save();
+    if (user == null) throw StateError('Profil nicht geladen');
+    final data = await UserApiService()
+        .updateUsername(
+          username: newUsername,
+          lastUpdated: DateTime.now(),
+          googleUser: user.googleUser,
+        )
+        .timeout(ConnectivityService.interactiveTimeout);
+    if (data == null) {
+      throw StateError('Benutzername konnte nicht bestätigt werden');
     }
+    user.userId = _readOptionalUserId(data) ?? user.userId;
+    user.username = data['username'];
+    user.lastUpdated = DateTime.parse(data['lastUpdated']);
+    await user.save();
   }
 
   static Future<String?> updatePassword(String newPassword) async {

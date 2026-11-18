@@ -12,6 +12,25 @@ class UserProvider with ChangeNotifier {
   User? get user => _user;
   bool get isLoaded => _loaded;
 
+  Future<void> restoreCachedUser(String email) async {
+    _user = await UserService.loadCached(email);
+    _loaded = _user != null;
+    notifyListeners();
+  }
+
+  Future<bool> refreshProfile() async {
+    try {
+      final profile = await UserService.fetchCurrent();
+      if (profile == null) return false;
+      _user = profile;
+      _loaded = true;
+      notifyListeners();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> loadUser() async {
     _user = await UserService.load();
 

@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 
 class ConnectivityService {
+  static const interactiveTimeout = Duration(seconds: 3);
   static Stream<void>? testChanges;
   static Stream<void> get changes =>
       testChanges ??

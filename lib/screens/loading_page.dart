@@ -4,18 +4,20 @@ import 'package:bierliste/utils/navigation_helper.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../models/group.dart';
+
 import '../providers/auth_provider.dart';
 import '../routes/app_routes.dart';
 import '../services/android_notification_service.dart';
 import '../services/group_api_service.dart';
 import '../services/invite_link_service.dart';
+import '../services/http_service.dart';
 import '../services/offline_group_activity_service.dart';
 import '../services/offline_group_users_service.dart';
-import '../services/http_service.dart';
 
 class LoadingPage extends StatefulWidget {
-  const LoadingPage({super.key});
+  final GroupApiService? groupApiService;
+
+  const LoadingPage({super.key, this.groupApiService});
 
   @override
   State<LoadingPage> createState() => _LoadingPageState();
@@ -23,7 +25,7 @@ class LoadingPage extends StatefulWidget {
 
 class _LoadingPageState extends State<LoadingPage> {
   late final AuthProvider _authProvider;
-  final GroupApiService _groupApiService = GroupApiService();
+  late final _groupApiService = widget.groupApiService ?? GroupApiService();
   bool _isHandlingNavigation = false;
 
   @override
@@ -99,11 +101,10 @@ class _LoadingPageState extends State<LoadingPage> {
 
   Future<Map<String, dynamic>?> _resolveInitialGroup() async {
     try {
-      final groups = await _groupApiService.listGroups();
       final userEmail = _authProvider.userEmail;
-      if (userEmail != null && groups.isNotEmpty) {
-        unawaited(_syncGroupCachesInBackground(userEmail, groups));
-      }
+      final cachedGroups = await _groupApiService.cachedGroups(userEmail);
+      final groups =
+          cachedGroups ?? await _groupApiService.refreshGroupList(userEmail);
 
       if (groups.isEmpty) {
         final prefs = await SharedPreferences.getInstance();
@@ -124,6 +125,9 @@ class _LoadingPageState extends State<LoadingPage> {
       if (favoriteGroupId != initialGroup.id) {
         await prefs.setInt('favoriteGroupId', initialGroup.id);
       }
+      if (cachedGroups == null && userEmail != null) {
+        unawaited(_warmInitialGroup(userEmail, initialGroup.id));
+      }
 
       return AppRoutes.groupArgs(initialGroup.id, groupName: initialGroup.name);
     } on UnauthorizedException {
@@ -133,31 +137,15 @@ class _LoadingPageState extends State<LoadingPage> {
     }
   }
 
-  Future<void> _syncGroupCachesInBackground(
-    String userEmail,
-    List<Group> groups,
-  ) async {
-    final groupIds = groups.map((group) => group.id).toList(growable: false);
-    if (groupIds.isEmpty) {
-      return;
-    }
-
-    try {
-      await Future.wait([
-        OfflineGroupUsersService.syncGroupMembersInBackground(
-          userEmail,
-          groupIds,
-        ),
-        OfflineGroupActivityService.syncGroupActivitiesInBackground(
-          userEmail,
-          groupIds,
-        ),
-      ]);
-    } on UnauthorizedException {
-      return;
-    } catch (_) {
-      return;
-    }
+  Future<void> _warmInitialGroup(String userEmail, int groupId) async {
+    await Future.wait([
+      OfflineGroupUsersService.syncGroupMembersInBackground(userEmail, [
+        groupId,
+      ]),
+      OfflineGroupActivityService.syncGroupActivitiesInBackground(userEmail, [
+        groupId,
+      ]),
+    ]);
   }
 
   @override

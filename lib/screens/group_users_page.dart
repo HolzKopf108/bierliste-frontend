@@ -18,8 +18,10 @@ import '../services/group_notification_api_service.dart';
 import '../services/http_service.dart';
 import '../services/offline_group_settings_service.dart';
 import '../services/offline_group_users_service.dart';
+import '../services/offline_strich_service.dart';
 import '../utils/money_input_formatter.dart';
 import '../utils/visible_page_refresh.dart';
+import '../widgets/sync_status_indicator.dart';
 import '../widgets/toast.dart';
 
 enum SortOption { alphabet, strichCount }
@@ -121,6 +123,7 @@ class _GroupUsersPageState extends State<GroupUsersPage>
   Future<void> _loadMembers({bool showLoading = true}) async {
     final userEmail = context.read<AuthProvider>().userEmail;
     final groupRoleProvider = context.read<GroupRoleProvider>();
+    final ownUserId = context.read<UserProvider>().user?.userId;
 
     if (showLoading) {
       setState(() {
@@ -141,50 +144,43 @@ class _GroupUsersPageState extends State<GroupUsersPage>
       return;
     }
 
-    final cachedMembers = await OfflineGroupUsersService.getGroupMembers(
+    final storedMembers = await OfflineGroupUsersService.getGroupMembers(
       userEmail,
       widget.groupId,
     );
+    final cachedMembers = storedMembers == null
+        ? null
+        : await _withLocalOwnCounter(userEmail, ownUserId, storedMembers);
+    if (!mounted) return;
+    if (cachedMembers != null) {
+      setState(() {
+        _members = cachedMembers;
+        _isLoading = false;
+        _loadErrorMessage = null;
+      });
+    }
 
     unawaited(
       groupRoleProvider.loadRole(userEmail, widget.groupId, forceRefresh: true),
     );
 
     try {
-      final isOnline = await ConnectivityService.isOnline();
+      final members = await OfflineGroupUsersService.refreshGroupMembers(
+        userEmail,
+        widget.groupId,
+      );
+      final displayed = await _withLocalOwnCounter(
+        userEmail,
+        ownUserId,
+        members,
+      );
       if (!mounted) return;
 
-      if (!isOnline && cachedMembers != null) {
-        setState(() {
-          _members = cachedMembers;
-          _isLoading = false;
-          _loadErrorMessage = null;
-        });
-      }
-
-      if (isOnline) {
-        final members = await OfflineGroupUsersService.refreshGroupMembers(
-          userEmail,
-          widget.groupId,
-        );
-        if (!mounted) return;
-
-        setState(() {
-          _members = members;
-          _isLoading = false;
-          _loadErrorMessage = null;
-        });
-        return;
-      }
-
-      if (cachedMembers != null) {
-        return;
-      }
-
-      await _loadCachedMembers(
-        userEmail,
-        fallbackErrorMessage: 'Mitglieder konnten nicht geladen werden',
-      );
+      setState(() {
+        _members = displayed;
+        _isLoading = false;
+        _loadErrorMessage = null;
+      });
     } on UnauthorizedException {
       if (!mounted) return;
       setState(() {
@@ -242,6 +238,36 @@ class _GroupUsersPageState extends State<GroupUsersPage>
         fallbackErrorMessage: 'Mitglieder konnten nicht geladen werden',
       );
     }
+  }
+
+  Future<List<GroupMember>> _withLocalOwnCounter(
+    String userEmail,
+    int? ownUserId,
+    List<GroupMember> members,
+  ) async {
+    if (ownUserId == null ||
+        !members.any((member) => member.userId == ownUserId)) {
+      return members;
+    }
+    final ownOperations =
+        await OfflineStrichService.getPendingCounterOperations(userEmail);
+    if (!ownOperations.any(
+      (operation) =>
+          operation.groupId == widget.groupId && operation.status != 'failed',
+    )) {
+      return members;
+    }
+    final count = await OfflineStrichService.getEffectiveCounter(
+      userEmail,
+      widget.groupId,
+    );
+    return [
+      for (final member in members)
+        if (member.userId == ownUserId)
+          member.copyWith(strichCount: count)
+        else
+          member,
+    ];
   }
 
   Future<void> _loadCachedMembers(
@@ -1007,9 +1033,15 @@ class _GroupUsersPageState extends State<GroupUsersPage>
       if (!mounted) {
         return;
       }
+      final members = await _withLocalOwnCounter(
+        userEmail,
+        context.read<UserProvider>().user?.userId,
+        result.members,
+      );
+      if (!mounted) return;
 
       setState(() {
-        _members = result.members;
+        _members = members;
         _loadErrorMessage = null;
       });
 
@@ -1063,8 +1095,6 @@ class _GroupUsersPageState extends State<GroupUsersPage>
       setState(() {
         _applyDisplaySettings(cachedSettings);
       });
-    }
-    if (!await ConnectivityService.isOnline()) {
       return cachedSettings;
     }
 
@@ -2019,6 +2049,7 @@ class _GroupUsersPageState extends State<GroupUsersPage>
       appBar: AppBar(
         title: const Text('Mitglieder'),
         actions: [
+          SyncStatusIndicator(groupId: widget.groupId),
           IconButton(
             icon: Icon(
               Icons.sort_by_alpha,

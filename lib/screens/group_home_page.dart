@@ -10,6 +10,7 @@ import '../providers/group_role_provider.dart';
 import '../routes/app_routes.dart';
 import '../services/android_notification_service.dart';
 import '../services/connectivity_service.dart';
+import '../services/group_api_service.dart';
 import '../services/group_counter_api_service.dart';
 import '../services/group_notification_api_service.dart';
 import '../services/http_service.dart';
@@ -199,6 +200,29 @@ class _GroupHomePageState extends State<GroupHomePage>
     }
 
     try {
+      if (showLoading) {
+        final snapshot = await PendingSyncQueueService.counterSnapshot(
+          userEmail,
+          widget.groupId,
+        );
+        if (!mounted) return;
+        if (snapshot.count != null ||
+            snapshot.operations.any(
+              (operation) =>
+                  operation.groupId == widget.groupId &&
+                  operation.status != 'failed',
+            )) {
+          final count = await OfflineStrichService.getEffectiveCounter(
+            userEmail,
+            widget.groupId,
+          );
+          if (!mounted) return;
+          setState(() {
+            _strichCount = count;
+            _isLoading = false;
+          });
+        }
+      }
       if (triggerSync && syncProvider.isAppOnline) {
         unawaited(syncProvider.requestSync());
       }
@@ -206,7 +230,7 @@ class _GroupHomePageState extends State<GroupHomePage>
       final revision = PendingSyncQueueService.revision(userEmail);
       final counter = await _groupCounterApiService
           .fetchMyGroupCounter(widget.groupId)
-          .timeout(const Duration(seconds: 8));
+          .timeout(ConnectivityService.interactiveTimeout);
       await OfflineStrichService.saveLastOnlineCounter(
         userEmail,
         widget.groupId,
@@ -230,6 +254,15 @@ class _GroupHomePageState extends State<GroupHomePage>
         _isLoading = false;
       });
     } on GroupCounterApiException catch (e) {
+      if (e.statusCode == 403 || e.statusCode == 404) {
+        await GroupApiService().forgetCachedGroup(userEmail, widget.groupId);
+        if (!mounted) return;
+        setState(() {
+          _isLoading = false;
+          _loadErrorMessage = 'Gruppe nicht verfügbar oder kein Zugriff';
+        });
+        return;
+      }
       await _loadOfflineCounter(userEmail, fallbackErrorMessage: e.message);
     } catch (_) {
       await _loadOfflineCounter(

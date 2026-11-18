@@ -8,6 +8,10 @@ import 'package:animated_list_plus/animated_list_plus.dart';
 import 'package:animated_list_plus/transitions.dart';
 
 import '../models/group.dart';
+import '../providers/auth_provider.dart';
+
+import 'package:provider/provider.dart';
+
 import '../widgets/sync_status_indicator.dart';
 import '../routes/app_routes.dart';
 import '../services/group_api_service.dart';
@@ -50,13 +54,20 @@ class _GroupOverviewPageState extends State<GroupOverviewPage>
   }
 
   Future<void> _initialize() async {
+    final userEmail = context.read<AuthProvider?>()?.userEmail;
     _prefs = await SharedPreferences.getInstance();
+    final cached = await _groupApiService.cachedGroups(userEmail);
     if (!mounted) return;
     _favoriteGroupId = _prefs.getInt('favoriteGroupId');
     setState(() {
       _prefsLoaded = true;
+      if (cached != null) {
+        _groups.addAll(cached);
+        _ensureFavoriteExists();
+        _isLoading = false;
+      }
     });
-    await _loadGroups();
+    await _loadGroups(showLoading: cached == null);
   }
 
   @override
@@ -72,6 +83,7 @@ class _GroupOverviewPageState extends State<GroupOverviewPage>
   }
 
   Future<void> _fetchGroups({required bool showLoading}) async {
+    final userEmail = context.read<AuthProvider?>()?.userEmail;
     if (showLoading) {
       setState(() {
         _isLoading = true;
@@ -80,9 +92,7 @@ class _GroupOverviewPageState extends State<GroupOverviewPage>
     }
 
     try {
-      final groups = await _groupApiService.listGroups().timeout(
-        const Duration(seconds: 8),
-      );
+      final groups = await _groupApiService.refreshGroupList(userEmail);
       if (!mounted) return;
 
       setState(() {

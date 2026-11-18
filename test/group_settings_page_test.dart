@@ -7,6 +7,7 @@ import 'package:bierliste/providers/group_role_provider.dart';
 import 'package:bierliste/providers/sync_provider.dart';
 import 'package:bierliste/screens/group_settings_page.dart';
 import 'package:bierliste/services/connectivity_service.dart';
+import 'package:bierliste/services/group_settings_api_service.dart';
 import 'package:bierliste/services/offline_group_settings_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
@@ -37,10 +38,19 @@ void main() {
         invitePermission: GroupInvitePermission.onlyWarts,
       ),
     );
+    GroupSettingsApiService.testFetchGroupSettings = (_) async =>
+        const GroupSettings(
+          name: 'Bierfreunde',
+          pricePerStrich: 1.5,
+          onlyWartsCanBookForOthers: true,
+          allowArbitraryMoneySettlements: false,
+          invitePermission: GroupInvitePermission.onlyWarts,
+        );
   });
 
   tearDown(() async {
     ConnectivityService.testIsOnline = null;
+    GroupSettingsApiService.testFetchGroupSettings = null;
     await Hive.close();
     await directory.delete(recursive: true);
   });

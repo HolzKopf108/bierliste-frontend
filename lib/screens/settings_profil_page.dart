@@ -1,7 +1,6 @@
 import 'package:bierliste/models/user.dart';
 import 'package:bierliste/providers/auth_provider.dart';
 import 'package:bierliste/providers/user_provider.dart';
-import 'package:bierliste/services/token_service.dart';
 import 'package:bierliste/services/user_service.dart';
 import 'package:bierliste/utils/navigation_helper.dart';
 import 'package:bierliste/widgets/toast.dart';
@@ -30,6 +29,8 @@ class _SettingsProfilPageState extends State<SettingsProfilPage> {
 
   String _originalUsername = '';
   bool _isLoading = false;
+  bool _isLoadingProfile = true;
+  bool _profileAvailable = false;
 
   @override
   void initState() {
@@ -37,17 +38,21 @@ class _SettingsProfilPageState extends State<SettingsProfilPage> {
     _initializeUser();
   }
 
-  void _initializeUser() async {
+  Future<void> _initializeUser() async {
+    setState(() => _isLoadingProfile = true);
     final userProvider = context.read<UserProvider>();
-    await userProvider.loadUser();
-
+    final available = await userProvider.refreshProfile();
     final user = userProvider.user;
-    if (user != null) {
-      _originalUsername = user.username;
-      _emailController.text = await TokenService.getUserEmail() ?? user.email;
-      _usernameController.text = user.username;
-      setState(() {});
-    }
+    if (!mounted) return;
+    setState(() {
+      _isLoadingProfile = false;
+      _profileAvailable = available && user != null;
+      if (available && user != null) {
+        _originalUsername = user.username;
+        _emailController.text = user.email;
+        _usernameController.text = user.username;
+      }
+    });
   }
 
   @override
@@ -71,24 +76,31 @@ class _SettingsProfilPageState extends State<SettingsProfilPage> {
     bool updated = false;
 
     if (newUsername != _originalUsername) {
-      await userProvider.updateUsername(newUsername);
+      try {
+        await userProvider.updateUsername(newUsername);
+      } catch (_) {
+        if (!mounted) return;
+        setState(() => _isLoading = false);
+        Toast.show(context, 'Änderung konnte nicht bestätigt werden.');
+        return;
+      }
+      if (!mounted) return;
       updated = true;
     }
 
     if (!_isGoogleUser && newPassword.isNotEmpty) {
       final error = await UserService.updatePassword(newPassword);
       if (error != null) {
-        setState(() => _isLoading = false);
         if (!mounted) return;
+        setState(() => _isLoading = false);
         Toast.show(context, error);
         return;
       }
       updated = true;
     }
 
-    setState(() => _isLoading = false);
-
     if (!mounted) return;
+    setState(() => _isLoading = false);
 
     if (updated) {
       _originalUsername = newUsername;
@@ -267,8 +279,29 @@ class _SettingsProfilPageState extends State<SettingsProfilPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
+    final appBar = AppBar(title: const Text('Profil bearbeiten'));
+    if (_isLoadingProfile || !_profileAvailable) {
+      return Scaffold(
+        appBar: appBar,
+        body: _isLoadingProfile
+            ? const Center(child: CircularProgressIndicator())
+            : Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Kontoeinstellungen benötigen eine Verbindung.'),
+                    TextButton(
+                      onPressed: _initializeUser,
+                      child: const Text('Erneut laden'),
+                    ),
+                  ],
+                ),
+              ),
+      );
+    }
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Profil bearbeiten')),
+      appBar: appBar,
       body: Form(
         key: _formKey,
         child: ListView(

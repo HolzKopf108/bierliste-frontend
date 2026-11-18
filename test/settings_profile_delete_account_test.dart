@@ -204,4 +204,7 @@ class TestUserProvider extends UserProvider {
 
   @override
   Future<void> loadUser() async {}
+
+  @override
+  Future<bool> refreshProfile() async => true;
 }

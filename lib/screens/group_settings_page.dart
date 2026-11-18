@@ -11,7 +11,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/auth_provider.dart';
 import '../providers/group_role_provider.dart';
 import '../providers/sync_provider.dart';
-import '../services/connectivity_service.dart';
 import '../services/group_role_cache_service.dart';
 import '../services/offline_group_settings_service.dart';
 import '../services/offline_group_activity_service.dart';
@@ -93,44 +92,16 @@ class _GroupSettingsPageState extends State<GroupSettingsPage> {
       return;
     }
 
-    final cachedGroupSettings =
-        await OfflineGroupSettingsService.getGroupSettings(
-          userEmail,
-          widget.groupId,
-        );
-    if (!mounted) return;
-
-    if (cachedGroupSettings != null) {
-      setState(() {
-        _applyGroupSettings(cachedGroupSettings);
-        _isLoading = false;
-        _loadErrorMessage = null;
-      });
-    }
-
-    unawaited(
-      groupRoleProvider.loadRole(userEmail, widget.groupId, forceRefresh: true),
-    );
-
-    if (!await ConnectivityService.isOnline()) {
-      if (cachedGroupSettings != null) {
-        return;
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-        _loadErrorMessage = 'Keine Verbindung';
-      });
-      return;
-    }
-
     try {
-      final groupSettings =
-          await OfflineGroupSettingsService.refreshGroupSettings(
-            userEmail,
-            widget.groupId,
-          );
+      final groupSettings = await GroupSettingsApiService().fetchGroupSettings(
+        widget.groupId,
+      );
+      await OfflineGroupSettingsService.saveGroupSettings(
+        userEmail,
+        widget.groupId,
+        groupSettings,
+      );
+      await groupRoleProvider.refreshRole(userEmail, widget.groupId);
       if (!mounted) return;
       setState(() {
         _applyGroupSettings(groupSettings);
@@ -141,33 +112,12 @@ class _GroupSettingsPageState extends State<GroupSettingsPage> {
       if (!mounted) return;
       setState(() => _isLoading = false);
     } on GroupSettingsApiException catch (e) {
-      if (cachedGroupSettings != null) {
-        if (!mounted) return;
-        Toast.show(context, _friendlyLoadErrorMessage(e));
-        return;
-      }
       if (!mounted) return;
       setState(() {
         _isLoading = false;
         _loadErrorMessage = _friendlyLoadErrorMessage(e);
       });
-    } on TimeoutException {
-      if (cachedGroupSettings != null) {
-        if (!mounted) return;
-        Toast.show(context, 'Keine Verbindung');
-        return;
-      }
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-        _loadErrorMessage = 'Keine Verbindung';
-      });
     } catch (_) {
-      if (cachedGroupSettings != null) {
-        if (!mounted) return;
-        Toast.show(context, 'Keine Verbindung');
-        return;
-      }
       if (!mounted) return;
       setState(() {
         _isLoading = false;
@@ -183,7 +133,6 @@ class _GroupSettingsPageState extends State<GroupSettingsPage> {
 
     final userEmail = context.read<AuthProvider>().userEmail;
     final groupRoleProvider = context.read<GroupRoleProvider>();
-    final syncProvider = context.read<SyncProvider>();
     final ownRole = groupRoleProvider.roleForGroup(widget.groupId);
     if (userEmail == null) {
       Toast.show(
@@ -217,39 +166,25 @@ class _GroupSettingsPageState extends State<GroupSettingsPage> {
     );
 
     try {
-      final result = await OfflineGroupSettingsService.updateGroupSettings(
-        userEmail,
+      final settings = await GroupSettingsApiService().updateGroupSettings(
         widget.groupId,
         payload,
       );
-
+      await OfflineGroupSettingsService.saveGroupSettings(
+        userEmail,
+        widget.groupId,
+        settings,
+      );
       if (!mounted) return;
       setState(() {
-        _applyGroupSettings(result.groupSettings);
+        _applyGroupSettings(settings);
         _loadErrorMessage = null;
       });
-
-      if (result.errorMessage != null) {
-        Toast.show(context, result.errorMessage!, type: ToastType.warning);
-      } else if (result.hasPendingSync) {
-        Toast.show(
-          context,
-          'Gruppeneinstellungen lokal gespeichert',
-          type: ToastType.success,
-        );
-      } else {
-        Toast.show(
-          context,
-          'Gruppeneinstellungen gespeichert',
-          type: ToastType.success,
-        );
-      }
-
-      if (result.hasPendingSync) {
-        unawaited(syncProvider.markPendingSync());
-      } else if (result.shouldReloadUi) {
-        unawaited(groupRoleProvider.refreshRole(userEmail, widget.groupId));
-      }
+      Toast.show(
+        context,
+        'Gruppeneinstellungen gespeichert',
+        type: ToastType.success,
+      );
     } on UnauthorizedException {
       return;
     } on GroupSettingsApiException catch (e) {
@@ -268,10 +203,9 @@ class _GroupSettingsPageState extends State<GroupSettingsPage> {
       if (!mounted) return;
       Toast.show(
         context,
-        'Gruppeneinstellungen lokal gespeichert',
-        type: ToastType.success,
+        'Speichern konnte nicht bestätigt werden. Bitte neu laden.',
+        type: ToastType.warning,
       );
-      unawaited(syncProvider.markPendingSync());
     } catch (_) {
       if (!mounted) return;
       Toast.show(
@@ -661,7 +595,11 @@ class _GroupSettingsPageState extends State<GroupSettingsPage> {
     try {
       await _groupApiService.leaveGroup(widget.groupId);
 
-      await _refreshFavoriteAfterLeave();
+      final remainingGroups = await _groupApiService.forgetCachedGroup(
+        userEmail,
+        widget.groupId,
+      );
+      await _refreshFavoriteAfterLeave(remainingGroups);
       if (userEmail != null) {
         await _clearLocalGroupState(userEmail);
       }
@@ -691,19 +629,14 @@ class _GroupSettingsPageState extends State<GroupSettingsPage> {
     }
   }
 
-  Future<void> _refreshFavoriteAfterLeave() async {
+  Future<void> _refreshFavoriteAfterLeave(List<Group>? groups) async {
     final prefs = await SharedPreferences.getInstance();
     final favoriteGroupId = prefs.getInt('favoriteGroupId');
     if (favoriteGroupId != widget.groupId) {
       return;
     }
 
-    try {
-      final groups = await _groupApiService.listGroups();
-      await _saveFavoriteAfterLeave(prefs, groups);
-    } catch (_) {
-      await prefs.remove('favoriteGroupId');
-    }
+    await _saveFavoriteAfterLeave(prefs, groups ?? []);
   }
 
   Future<void> _saveFavoriteAfterLeave(

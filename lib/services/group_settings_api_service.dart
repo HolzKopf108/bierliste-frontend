@@ -17,6 +17,7 @@ class GroupSettingsApiException implements Exception {
 
 class GroupSettingsApiService {
   static const _requestTimeout = Duration(seconds: 5);
+  static Future<GroupSettings> Function(int groupId)? testFetchGroupSettings;
 
   String get _groupsBase =>
       '${AppConfig.apiBaseUrl}${AppConfig.apiVersion}/groups';
@@ -25,6 +26,8 @@ class GroupSettingsApiService {
     int groupId, {
     Duration timeout = _requestTimeout,
   }) async {
+    final override = testFetchGroupSettings;
+    if (override != null) return override(groupId);
     try {
       final response = await HttpService.authorizedRequest(
         '$_groupsBase/$groupId/settings',

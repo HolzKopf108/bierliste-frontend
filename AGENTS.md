@@ -121,3 +121,7 @@ Wenn ein GitHub-Issue umgesetzt wird:
 - Erst im Repo nach bestehenden Mustern suchen
 - Lieber konsistent mit dem Projekt als generisch „schön“
 - Bei Architekturentscheidungen bestehende Implementierung priorisieren
+
+## Release-Version
+
+Erhöhe bei jedem Update, das als neuer Stand ausgeliefert wird, die eigene Patchversion genau einmal pro Release. Committe die Version mit dem Update und prüfe nach dem Deploy die tatsächlich ausgelieferte Version. Maßgeblich ist `pubspec.yaml` mit hochgezählter Patchversion und hochgezählter Buildnummer hinter `+`.

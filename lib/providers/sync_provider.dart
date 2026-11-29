@@ -86,8 +86,10 @@ class SyncProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> refreshPendingSyncStatus() async {
+    if (_disposed) return;
     final read = ++_statusRead;
     final userEmail = await TokenService.getUserEmail();
+    if (_disposed || read != _statusRead) return;
     final operations = userEmail == null
         ? <PendingSyncOperation>[]
         : await PendingSyncQueueService.getOperations(userEmail);

@@ -9,7 +9,7 @@ plugins {
 android {
     namespace = "com.example.bierliste"
     compileSdk = 37
-    ndkVersion = "30.0.15729638"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "com.example.bierliste"

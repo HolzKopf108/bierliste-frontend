@@ -42,6 +42,13 @@ void main() {
       'bierliste_group_home_notification_',
     );
     Hive.init(tempDir!.path);
+    for (final box in [
+      'pending_sync_queue',
+      'offline_striche',
+      'group_settings_cache',
+    ]) {
+      await Hive.openBox(box, bytes: Uint8List(0));
+    }
   });
 
   Future<void> pumpUntilNotFound(
@@ -99,13 +106,6 @@ void main() {
   ) async {
     final binding = tester.binding;
     binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    for (final box in [
-      'pending_sync_queue',
-      'offline_striche',
-      'group_settings_cache',
-    ]) {
-      await Hive.openBox(box, bytes: Uint8List(0));
-    }
     ConnectivityService.testIsOnline = () async => false;
     GroupNotificationApiService.testFetchMyNotifications = (_) async => [];
     var serverCount = 2;
@@ -279,6 +279,10 @@ void main() {
       ),
     );
 
+    await pumpUntilFound(
+      tester,
+      find.byKey(const Key('pendingGroupNotificationSection')),
+    );
     expect(
       find.byKey(const Key('pendingGroupNotificationSection')),
       findsOneWidget,

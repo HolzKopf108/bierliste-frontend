@@ -770,7 +770,8 @@ void main() {
         return true;
       });
 
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await syncProvider.requestSync();
+      await syncProvider.refreshPendingSyncStatus();
 
       expect(syncProvider.hasPendingSync, isTrue);
       expect(syncProvider.isSyncing, isFalse);

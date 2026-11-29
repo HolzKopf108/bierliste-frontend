@@ -69,3 +69,13 @@ iOS builds require macOS/Xcode; real Google login, push delivery, and storage up
 need device tests and are not established by widget/unit tests alone.
 Windows desktop compilation is not verified: flutter doctor reports missing Visual Studio
 C++/CMake/Windows SDK components on this machine.
+
+## Patch upgrade - 2026-11-29
+
+- Flutter 3.50.1 and Dart 3.14.0, including the CI pin.
+- Android Gradle Plugin 9.5.3, Gradle 9.9.3 and NDK r30 (30.0.16248370).
+- Material UI 1.11.1 and Flutter Local Notifications 23.0.4, plus compatible
+  transitive releases recorded in the lockfile.
+- The existing Hive records and generated adapters still use the same formats.
+- The Android release build uses the configured debug signing key. Distribution
+  through the Play Store requires the production signing configuration.

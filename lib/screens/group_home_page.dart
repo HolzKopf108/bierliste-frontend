@@ -499,14 +499,15 @@ class _GroupHomePageState extends State<GroupHomePage>
       userEmail,
       widget.groupId,
     );
-    if (cachedSettings != null && mounted) {
+    if (!mounted) return;
+    if (cachedSettings != null) {
       setState(() {
         _groupName = cachedSettings.name;
         _pricePerStrich = cachedSettings.pricePerStrich;
       });
     }
 
-    if (!await ConnectivityService.isOnline()) {
+    if (!await ConnectivityService.isOnline() || !mounted) {
       return;
     }
 

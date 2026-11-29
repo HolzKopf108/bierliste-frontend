@@ -18,8 +18,8 @@ subprojects {
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 
     afterEvaluate {
-        extensions.findByType<ApplicationExtension>()?.ndkVersion = "30.0.15729638"
-        extensions.findByType<LibraryExtension>()?.ndkVersion = "30.0.15729638"
+        extensions.findByType<ApplicationExtension>()?.ndkVersion = "30.0.16248370"
+        extensions.findByType<LibraryExtension>()?.ndkVersion = "30.0.16248370"
     }
 
     plugins.withId("com.android.application") {
